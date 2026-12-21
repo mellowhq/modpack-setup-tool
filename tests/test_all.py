@@ -362,3 +362,31 @@ def test_settings_persist(tmp_path):
     assert again["theme"] == "dark" and [r["name"] for r in again["installed"]] == ["A2"]
     again.drop_record("a")
     assert core.Settings()["installed"] == []
+
+
+def test_pack_json_found_in_awkward_places(tmp_path):
+    # 2段深い、メモ帳で .txt が付いた、大文字
+    root = make_pack(tmp_path / "a" / "b" / "pack")
+    (root / "pack.json").rename(root / "Pack.json.txt")
+    pack = core.load_pack(tmp_path / "a")
+    assert pack.root == root
+    # zip の中が2段
+    zp = tmp_path / "x.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        for f in root.rglob("*"):
+            z.write(f, "outer/inner/" + f.relative_to(root).as_posix())
+    assert core.load_pack(zp, tmp_path / "t").name
+
+
+def test_pack_json_missing_but_mods_present(tmp_path):
+    (tmp_path / "share" / "mods").mkdir(parents=True)
+    (tmp_path / "share" / "mods" / "a.jar").write_bytes(b"x")
+    with pytest.raises(core.PackError, match="mods フォルダはありますが"):
+        core.load_pack(tmp_path / "share")
+
+
+def test_two_packs_is_an_error(tmp_path):
+    make_pack(tmp_path / "s" / "one")
+    make_pack(tmp_path / "s" / "two")
+    with pytest.raises(core.PackError, match="複数"):
+        core.load_pack(tmp_path / "s")

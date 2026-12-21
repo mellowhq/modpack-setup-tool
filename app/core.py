@@ -200,15 +200,50 @@ def extract_zip(zip_path, dest):
                 shutil.copyfileobj(src, out)
 
 
-def find_pack_root(folder):
-    folder = Path(folder)
-    if (folder / PACK_FILE).is_file():
-        return folder
-    children = [c for c in folder.iterdir() if c.is_dir()] if folder.is_dir() else []
-    for child in children:
-        if (child / PACK_FILE).is_file():
-            return child
-    raise PackError("pack.json が見つかりません。共有フォルダ（または zip）を選んでいるか確認してください。")
+PACK_NAMES = ("pack.json", "pack.json.txt", "pack.json.json", "pack.txt")
+SKIP_DIRS = {"__macosx", "mods", "config", "resourcepacks", "shaderpacks", "saves", ".git"}
+
+
+def pack_file_in(folder):
+    """フォルダ直下の pack.json を探す（大文字小文字、メモ帳で付く .txt も許す）"""
+    try:
+        files = {c.name.lower(): c for c in Path(folder).iterdir() if c.is_file()}
+    except OSError:
+        return None
+    for name in PACK_NAMES:
+        if name in files:
+            return files[name]
+    return None
+
+
+def find_pack_root(folder, depth=4):
+    """pack.json のあるフォルダを、浅いところから順に探す"""
+    level = [Path(folder)]
+    seen_mods = False
+    for _ in range(depth + 1):
+        found = [f for f in (pack_file_in(d) for d in level) if f]
+        if len(found) == 1:
+            return found[0].parent
+        if len(found) > 1:
+            names = "、".join(f.parent.name for f in found[:3])
+            raise PackError(f"pack.json が複数あります（{names}）。共有フォルダを1つだけ選んでください。")
+        nxt = []
+        for d in level:
+            try:
+                for c in d.iterdir():
+                    if c.is_dir():
+                        if c.name.lower() == "mods":
+                            seen_mods = True
+                        if c.name.lower() not in SKIP_DIRS and not c.name.startswith("."):
+                            nxt.append(c)
+            except OSError:
+                pass
+        if not nxt:
+            break
+        level = nxt[:200]
+    if seen_mods or Path(folder).name.lower() == "mods":
+        raise PackError("mods フォルダはありますが、pack.json がありません。共有をくれた人に、pack.json も入れてもらってください。")
+    raise PackError("pack.json が見つかりません。受け取った共有フォルダ（または zip）をそのまま選んでいるか確認してください。")
 
 
 def _text(value, label, limit=80):
@@ -237,7 +272,7 @@ def load_pack(source, temp_root=None):
         folder = temp
     elif source.is_file():
         folder = source.parent
-        if source.name.lower() != PACK_FILE:
+        if source.name.lower() not in PACK_NAMES:
             raise PackError("フォルダ、zip、または pack.json を選んでください。")
     else:
         folder = source
@@ -255,7 +290,7 @@ def load_pack(source, temp_root=None):
 def parse_pack(root):
     root = Path(root)
     try:
-        raw = json.loads((root / PACK_FILE).read_text(encoding="utf-8-sig"))
+        raw = json.loads((pack_file_in(root) or root / PACK_FILE).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         raise PackError("pack.json を読めませんでした（書き方が壊れているかもしれません）。")
     if not isinstance(raw, dict):
