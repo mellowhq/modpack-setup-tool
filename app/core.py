@@ -129,6 +129,12 @@ class Pack:
     local_mods: list = field(default_factory=list)
     remote_mods: list = field(default_factory=list)
     temp: Path | None = None  # zip から開いたときの展開先（使い終わったら消す）
+    content_dirs: list = field(default_factory=list)  # config などをコピーする元（空なら root）
+    source_kind: str = "pack"  # pack / prism / mrpack
+
+    @property
+    def copy_roots(self):
+        return self.content_dirs or [self.root]
 
     @property
     def loader_label(self):
@@ -201,7 +207,9 @@ def extract_zip(zip_path, dest):
 
 
 PACK_NAMES = ("pack.json", "pack.json.txt", "pack.json.json", "pack.txt")
-SKIP_DIRS = {"__macosx", "mods", "config", "resourcepacks", "shaderpacks", "saves", ".git"}
+MARKERS = ("mmc-pack.json", "modrinth.index.json")
+SKIP_DIRS = {"__macosx", "mods", "config", "resourcepacks", "shaderpacks", "saves", ".git",
+             "minecraft", ".minecraft", "overrides", "client-overrides", "libraries", "patches"}
 
 
 def pack_file_in(folder):
@@ -216,17 +224,53 @@ def pack_file_in(folder):
     return None
 
 
+def is_curseforge_export(folder):
+    path = Path(folder) / "manifest.json"
+    if not path.is_file():
+        return False
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig")).get("manifestType") == "minecraftModpack"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def pack_kind(folder):
+    """そのフォルダが何の形式か（pack.json / Prism・MultiMC の書き出し / Modrinth の .mrpack）"""
+    folder = Path(folder)
+    if pack_file_in(folder):
+        return "pack"
+    if (folder / "mmc-pack.json").is_file():
+        return "prism"
+    if (folder / "modrinth.index.json").is_file():
+        return "mrpack"
+    if is_curseforge_export(folder):
+        return "curseforge"
+    return None
+
+
+CURSEFORGE_MESSAGE = ("これは CurseForge 形式の書き出しで、MOD の本体が入っていません。"
+                      "Prism Launcher で、インスタンスを右クリック →「Export（エクスポート）」→「Prism Launcher (zip)」で書き出したものを使ってください。")
+
+
 def find_pack_root(folder, depth=4):
-    """pack.json のあるフォルダを、浅いところから順に探す"""
+    """共有の入っているフォルダを、浅いところから順に探す"""
     level = [Path(folder)]
-    seen_mods = False
+    seen_mods = seen_curseforge = False
     for _ in range(depth + 1):
-        found = [f for f in (pack_file_in(d) for d in level) if f]
+        found = []
+        for d in level:
+            kind = pack_kind(d)
+            if kind == "curseforge":
+                seen_curseforge = True
+            elif kind:
+                found.append(d)
         if len(found) == 1:
-            return found[0].parent
+            return found[0]
         if len(found) > 1:
-            names = "、".join(f.parent.name for f in found[:3])
-            raise PackError(f"pack.json が複数あります（{names}）。共有フォルダを1つだけ選んでください。")
+            names = "、".join(f.name for f in found[:3])
+            raise PackError(f"共有が複数入っています（{names}）。1つだけ選んでください。")
+        if seen_curseforge:
+            raise PackError(CURSEFORGE_MESSAGE)
         nxt = []
         for d in level:
             try:
@@ -242,8 +286,138 @@ def find_pack_root(folder, depth=4):
             break
         level = nxt[:200]
     if seen_mods or Path(folder).name.lower() == "mods":
-        raise PackError("mods フォルダはありますが、pack.json がありません。共有をくれた人に、pack.json も入れてもらってください。")
-    raise PackError("pack.json が見つかりません。受け取った共有フォルダ（または zip）をそのまま選んでいるか確認してください。")
+        raise PackError("mods フォルダはありますが、pack.json がありません。"
+                        "Prism Launcher を使っているなら、「Export（エクスポート）」→「Prism Launcher (zip)」で作った zip をそのまま使えます。")
+    raise PackError("共有の中身が見つかりません。受け取った共有フォルダ（または zip）をそのまま選んでいるか確認してください。")
+
+
+def _jars(folder):
+    folder = Path(folder)
+    if not folder.is_dir():
+        return []
+    return sorted((p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".jar" and safe_name(p.name)),
+                  key=lambda p: p.name.lower())
+
+
+def _clean_version(value, label):
+    value = str(value or "").strip()
+    if value and not re.fullmatch(r"[\w.+\-]+", value):
+        raise PackError(f"{label}のバージョンに使えない文字が入っています。")
+    return value
+
+
+def _check_minecraft(value):
+    value = str(value or "").strip()
+    if not re.fullmatch(r"\d+\.\d+(\.\d+)?", value):
+        raise PackError(f"Minecraft のバージョン「{value or '(空)'}」が読み取れませんでした。")
+    return value
+
+
+PRISM_LOADERS = {"net.neoforged": "neoforge", "net.fabricmc.fabric-loader": "fabric",
+                 "org.quiltmc.quilt-loader": "quilt", "net.minecraftforge": "forge"}
+
+
+def _read_cfg(path):
+    values = {}
+    try:
+        for line in Path(path).read_text(encoding="utf-8-sig", errors="replace").splitlines():
+            if "=" in line and not line.startswith(("[", "#", ";")):
+                key, _, value = line.partition("=")
+                values[key.strip()] = value.strip()
+    except OSError:
+        pass
+    return values
+
+
+def parse_prism(root):
+    """Prism Launcher / MultiMC の「インスタンスの書き出し」を読む（MOD 本体入り）"""
+    root = Path(root)
+    try:
+        components = json.loads((root / "mmc-pack.json").read_text(encoding="utf-8-sig")).get("components") or []
+    except (OSError, ValueError, AttributeError):
+        raise PackError("mmc-pack.json を読めませんでした。書き出し直してみてください。")
+    minecraft, loader, loader_version = "", "", ""
+    for comp in components:
+        if not isinstance(comp, dict):
+            continue
+        uid = comp.get("uid")
+        version = comp.get("version") or comp.get("cachedVersion") or ""
+        if uid == "net.minecraft":
+            minecraft = version
+        elif uid in PRISM_LOADERS:
+            loader, loader_version = PRISM_LOADERS[uid], version
+    minecraft = _check_minecraft(minecraft)
+    if not loader:
+        raise PackError("このインスタンスには、MOD ローダー（NeoForge・Fabric など）が入っていません。")
+    loader_version = _clean_version(loader_version, LOADERS[loader])
+    if loader in ("neoforge", "forge") and not loader_version:
+        raise PackError(f"{LOADERS[loader]} のバージョンが読み取れませんでした。")
+    cfg = _read_cfg(root / "instance.cfg")
+    name = (cfg.get("name") or root.name).strip()[:80] or "Modpack"
+    game = next((root / d for d in ("minecraft", ".minecraft") if (root / d).is_dir()), None)
+    if game is None:
+        raise PackError("書き出しの中に minecraft フォルダがありません。書き出すときに mods フォルダにチェックを入れてください。")
+    local = _jars(game / "mods")
+    if not local:
+        raise PackError("書き出しの中に MOD が入っていません。書き出すときに mods フォルダにチェックを入れてください。")
+    memory = 0
+    try:
+        value = int(cfg.get("MaxMemAlloc") or 0)
+        memory = value if cfg.get("OverrideMemory", "true").lower() == "true" and 1024 <= value <= 65536 else 0
+    except ValueError:
+        pass
+    icon = next((p for p in (root / "icon.png", game / "icon.png") if p.is_file()), None)
+    return Pack(name=name, id=slug(name), minecraft=minecraft, loader=loader, loader_version=loader_version, root=root,
+                memory_mb=memory, notes=str(cfg.get("notes") or "")[:400], server_name=name, icon=icon,
+                local_mods=local, content_dirs=[game], source_kind="prism")
+
+
+MRPACK_LOADERS = {"neoforge": "neoforge", "fabric-loader": "fabric", "quilt-loader": "quilt", "forge": "forge"}
+
+
+def parse_mrpack(root):
+    """Modrinth の .mrpack を読む（MOD は Modrinth などからダウンロード）"""
+    root = Path(root)
+    try:
+        raw = json.loads((root / "modrinth.index.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        raise PackError("modrinth.index.json を読めませんでした。")
+    if not isinstance(raw, dict) or raw.get("game", "minecraft") != "minecraft":
+        raise PackError("Minecraft 用の .mrpack ではありません。")
+    deps = raw.get("dependencies") or {}
+    minecraft = _check_minecraft(deps.get("minecraft"))
+    loader = loader_version = ""
+    for key, value in deps.items():
+        if key in MRPACK_LOADERS:
+            loader, loader_version = MRPACK_LOADERS[key], _clean_version(value, key)
+    if not loader:
+        raise PackError("この .mrpack には、MOD ローダー（NeoForge・Fabric など）が書かれていません。")
+    dirs = [d for d in (root / "overrides", root / "client-overrides") if d.is_dir()]
+    local = []
+    for d in dirs:
+        local += _jars(d / "mods")
+    local_names = {p.name.lower() for p in local}
+    remote = []
+    for entry in raw.get("files") or []:
+        if not isinstance(entry, dict):
+            continue
+        path = str(entry.get("path") or "").replace("\\", "/")
+        parts = path.split("/")
+        if len(parts) != 2 or parts[0] != "mods" or not safe_name(parts[1]) or not parts[1].lower().endswith(".jar"):
+            continue  # MOD 以外（リソースパックなど）は今は扱わない
+        if (entry.get("env") or {}).get("client") == "unsupported" or parts[1].lower() in local_names:
+            continue
+        urls = [u for u in entry.get("downloads") or [] if str(u).lower().startswith("https://")]
+        hashes = entry.get("hashes") or {}
+        if not urls:
+            raise PackError(f"{parts[1]} のダウンロード先が書かれていません。")
+        remote.append(RemoteMod(parts[1], urls[0], str(hashes.get("sha1") or "").lower(), str(hashes.get("sha512") or "").lower()))
+    if not local and not remote:
+        raise PackError("MOD が1つも入っていません。")
+    name = str(raw.get("name") or root.name).strip()[:80] or "Modpack"
+    return Pack(name=name, id=slug(name), minecraft=minecraft, loader=loader, loader_version=loader_version, root=root,
+                pack_version=str(raw.get("versionId") or "")[:20], notes=str(raw.get("summary") or "")[:400],
+                server_name=name, local_mods=local, remote_mods=remote, content_dirs=dirs, source_kind="mrpack")
 
 
 def _text(value, label, limit=80):
@@ -258,7 +432,7 @@ def load_pack(source, temp_root=None):
     temp = None
     if not source.exists():
         raise PackError("選んだ場所が見つかりません。")
-    if source.is_file() and source.suffix.lower() == ".zip":
+    if source.is_file() and source.suffix.lower() in (".zip", ".mrpack"):
         temp = Path(temp_root or data_dir() / "tmp") / uuid.uuid4().hex[:8]
         temp.mkdir(parents=True, exist_ok=True)
         try:
@@ -272,13 +446,14 @@ def load_pack(source, temp_root=None):
         folder = temp
     elif source.is_file():
         folder = source.parent
-        if source.name.lower() not in PACK_NAMES:
+        if source.name.lower() not in PACK_NAMES + MARKERS:
             raise PackError("フォルダ、zip、または pack.json を選んでください。")
     else:
         folder = source
     try:
         root = find_pack_root(folder)
-        pack = parse_pack(root)
+        kind = pack_kind(root)
+        pack = parse_prism(root) if kind == "prism" else parse_mrpack(root) if kind == "mrpack" else parse_pack(root)
     except Exception:
         if temp:
             shutil.rmtree(temp, ignore_errors=True)

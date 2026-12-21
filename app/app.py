@@ -342,7 +342,7 @@ class ImportPage(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(label("共有フォルダを読み込む", "h1"))
         lay.addSpacing(8)
-        lay.addWidget(label("管理者から受け取った共有フォルダ（または zip）を選ぶと、専用のプロファイルを作って、MOD を自動で入れます。", "sub", True))
+        lay.addWidget(label("受け取った共有フォルダ（または zip）を選ぶと、専用のプロファイルを作って、MOD を自動で入れます。Prism Launcher の書き出し（zip）と Modrinth の .mrpack もそのまま使えます。", "sub", True))
         lay.addSpacing(22)
         self.drop = QFrame()
         self.drop.setObjectName("drop")
@@ -373,7 +373,7 @@ class ImportPage(QWidget):
             self.load(path)
 
     def pick_zip(self):
-        path, _ = QFileDialog.getOpenFileName(self, "共有の zip を選ぶ", "", "zip (*.zip);;すべてのファイル (*)")
+        path, _ = QFileDialog.getOpenFileName(self, "共有の zip を選ぶ", "", "共有ファイル (*.zip *.mrpack);;すべてのファイル (*)")
         if path:
             self.load(path)
 

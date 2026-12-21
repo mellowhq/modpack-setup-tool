@@ -19,7 +19,14 @@
 
 ## 共有を作る人へ
 
-[docs/PACK_FORMAT.md](docs/PACK_FORMAT.md) を見てください。見本は [examples/jiyu-mahou](examples/jiyu-mahou) にあります。
+いちばん簡単なのは Prism Launcher の書き出しです。
+
+1. Prism Launcher で、遊ぶインスタンスを右クリック →「Export（エクスポート）」→「Prism Launcher (zip)」
+2. できた zip をそのまま渡す（MOD の本体も、バージョンの情報も入っています）
+
+「CurseForge (zip)」で書き出したものは MOD の本体が入っていないので使えません。Modrinth の .mrpack は使えます。
+
+自分で一から作るときは、[docs/PACK_FORMAT.md](docs/PACK_FORMAT.md) を見てください。見本は [examples/jiyu-mahou](examples/jiyu-mahou) にあります。
 
 ## 開発
 

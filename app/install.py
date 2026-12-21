@@ -167,9 +167,13 @@ def run_install(pack, opt, progress, cancel, log=lambda text: None):
         stats = sync_mods(pack, game_dir, scaled(progress, 0.45, 0.90), cancel)
 
         progress(0.91, "設定ファイルを置いています")
-        for name in EXTRA_DIRS:
-            if (pack.root / name).is_dir():
-                copy_missing(pack.root / name, game_dir / name)
+        for base in pack.copy_roots:
+            for name in EXTRA_DIRS:
+                if (base / name).is_dir():
+                    copy_missing(base / name, game_dir / name)
+            for name in ("options.txt", "servers.dat"):
+                if (base / name).is_file() and not (game_dir / name).exists():
+                    shutil.copy2(base / name, game_dir / name)
         options = game_dir / "options.txt"
         if not options.exists():
             options.write_text("lang:ja_jp\n", encoding="utf-8")

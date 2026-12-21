@@ -390,3 +390,78 @@ def test_two_packs_is_an_error(tmp_path):
     make_pack(tmp_path / "s" / "two")
     with pytest.raises(core.PackError, match="複数"):
         core.load_pack(tmp_path / "s")
+
+
+def make_prism(root, loader_uid="net.neoforged", loader_ver="21.1.268"):
+    root.mkdir(parents=True)
+    (root / "instance.cfg").write_text("[General]\nname=魔法使い\nMaxMemAlloc=6144\nOverrideMemory=true\n", encoding="utf-8")
+    comps = [{"uid": "net.minecraft", "version": "1.21.1"}]
+    if loader_uid:
+        comps.append({"uid": loader_uid, "version": loader_ver})
+    (root / "mmc-pack.json").write_text(json.dumps({"components": comps, "formatVersion": 1}), encoding="utf-8")
+    game = root / "minecraft"
+    (game / "mods").mkdir(parents=True)
+    (game / "mods" / "a.jar").write_bytes(b"a")
+    (game / "mods" / "off.jar.disabled").write_bytes(b"x")
+    (game / "config").mkdir()
+    (game / "config" / "c.toml").write_text("c", encoding="utf-8")
+    (game / "options.txt").write_text("lang:en_us\n", encoding="utf-8")
+    return root
+
+
+def test_prism_export_zip(tmp_path):
+    root = make_prism(tmp_path / "src" / "魔法使い")
+    zp = tmp_path / "魔法使い.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        for f in root.rglob("*"):
+            z.write(f, f.relative_to(root).as_posix())
+    pack = core.load_pack(zp, tmp_path / "t")
+    assert (pack.name, pack.minecraft, pack.loader, pack.loader_version, pack.memory_mb) == ("魔法使い", "1.21.1", "neoforge", "21.1.268", 6144)
+    assert [p.name for p in pack.local_mods] == ["a.jar"] and pack.source_kind == "prism"
+    assert pack.copy_roots[0].name == "minecraft"
+
+
+def test_prism_without_loader(tmp_path):
+    make_prism(tmp_path / "x", loader_uid=None)
+    with pytest.raises(core.PackError, match="ローダー"):
+        core.load_pack(tmp_path / "x")
+
+
+def test_mrpack(tmp_path):
+    root = tmp_path / "m"
+    (root / "overrides" / "mods").mkdir(parents=True)
+    (root / "overrides" / "mods" / "local.jar").write_bytes(b"l")
+    index = {"formatVersion": 1, "game": "minecraft", "name": "Fab", "versionId": "2.0",
+             "dependencies": {"minecraft": "1.21.1", "fabric-loader": "0.16.9"},
+             "files": [{"path": "mods/r.jar", "hashes": {"sha1": "AB"}, "downloads": ["https://cdn.modrinth.com/r.jar"]},
+                       {"path": "mods/server.jar", "env": {"client": "unsupported"}, "downloads": ["https://x/s.jar"]},
+                       {"path": "resourcepacks/p.zip", "downloads": ["https://x/p.zip"]}]}
+    (root / "modrinth.index.json").write_text(json.dumps(index), encoding="utf-8")
+    zp = tmp_path / "fab.mrpack"
+    with zipfile.ZipFile(zp, "w") as z:
+        for f in root.rglob("*"):
+            z.write(f, f.relative_to(root).as_posix())
+    pack = core.load_pack(zp, tmp_path / "t")
+    assert (pack.loader, pack.loader_version, pack.pack_version) == ("fabric", "0.16.9", "2.0")
+    assert [m.file for m in pack.remote_mods] == ["r.jar"] and pack.remote_mods[0].sha1 == "ab"
+    assert [p.name for p in pack.local_mods] == ["local.jar"]
+
+
+def test_curseforge_export_explains(tmp_path):
+    root = tmp_path / "cf"
+    (root / "overrides").mkdir(parents=True)
+    (root / "manifest.json").write_text(json.dumps({"manifestType": "minecraftModpack", "files": []}), encoding="utf-8")
+    with pytest.raises(core.PackError, match="CurseForge"):
+        core.load_pack(root)
+
+
+def test_prism_install_copies_options(tmp_path, monkeypatch):
+    root = make_prism(tmp_path / "p")
+    pack = core.load_pack(root)
+    launcher = make_launcher(tmp_path / "mc")
+    monkeypatch.setattr(install.loaders, "install_loader", lambda *a, **k: "neoforge-21.1.268")
+    game = tmp_path / "game"
+    install.run_install(pack, install.Options(launcher_dir=launcher, game_dir=game, memory_mb=4096, add_server=False),
+                        lambda *a: None, threading.Event())
+    assert (game / "mods" / "a.jar").exists() and not (game / "mods" / "off.jar.disabled").exists()
+    assert (game / "config" / "c.toml").exists() and (game / "options.txt").read_text(encoding="utf-8").startswith("lang:en_us")
