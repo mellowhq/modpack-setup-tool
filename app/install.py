@@ -144,6 +144,16 @@ def check_space(pack, game_dir):
         raise PackError("インストール先の空き容量が足りません。別の場所を選ぶか、容量を空けてください。")
 
 
+def set_japanese(options):
+    """初めて導入するときだけ、ゲームの言語を日本語にする（2回目以降は利用者の設定を残す）"""
+    try:
+        lines = options.read_text(encoding="utf-8", errors="replace").splitlines() if options.exists() else []
+    except OSError:
+        lines = []
+    lines = [line for line in lines if not line.startswith("lang:")]
+    options.write_text("\n".join(["lang:ja_jp"] + lines) + "\n", encoding="utf-8")
+
+
 def icon_value(pack):
     if pack.icon and pack.icon.stat().st_size < 300 * 1024:
         return "data:image/png;base64," + base64.b64encode(pack.icon.read_bytes()).decode("ascii")
@@ -167,6 +177,8 @@ def run_install(pack, opt, progress, cancel, log=lambda text: None):
         stats = sync_mods(pack, game_dir, scaled(progress, 0.45, 0.90), cancel)
 
         progress(0.91, "設定ファイルを置いています")
+        options = game_dir / "options.txt"
+        first_time = not options.exists()
         for base in pack.copy_roots:
             for name in EXTRA_DIRS:
                 if (base / name).is_dir():
@@ -174,9 +186,8 @@ def run_install(pack, opt, progress, cancel, log=lambda text: None):
             for name in ("options.txt", "servers.dat"):
                 if (base / name).is_file() and not (game_dir / name).exists():
                     shutil.copy2(base / name, game_dir / name)
-        options = game_dir / "options.txt"
-        if not options.exists():
-            options.write_text("lang:ja_jp\n", encoding="utf-8")
+        if first_time:
+            set_japanese(options)
 
         server_added = False
         if opt.add_server and pack.server_address:

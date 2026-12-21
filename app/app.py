@@ -7,10 +7,11 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRect, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFontMetrics, QIcon, QPainter, QPalette, QPen
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QFileDialog, QFrame,
-                               QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QScrollArea,
+from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFontMetrics, QIcon, QPainter, QPalette, QPen, QPixmap
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QFileDialog, QFrame, QGridLayout,
+                               QHBoxLayout, QLabel, QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea,
+                               QSizePolicy,
                                QStackedWidget, QVBoxLayout, QWidget)
 
 import core
@@ -49,6 +50,16 @@ QLabel#sub {{ color: {sub}; }}
 QLabel#brand {{ font-size: 13px; font-weight: bold; }}
 QLabel#bad {{ color: {danger}; }}
 QFrame#rule {{ background: {line}; max-height: 1px; min-height: 1px; border: 0; }}
+QFrame#card {{ background: {surface}; border: 1px solid {line}; border-radius: 6px; }}
+QFrame#card:hover {{ border-color: {border}; }}
+QLabel#tile {{ background: {hover}; color: {sub}; border-radius: 6px; font-size: 20px; font-weight: bold; }}
+QLabel#status {{ color: {ink}; background: {surface}; border: 1px solid {line}; border-left: 3px solid {accent};
+                 padding: 10px 14px; }}
+QMenu {{ background: {surface}; border: 1px solid {border}; padding: 4px; }}
+QMenu::item {{ padding: 7px 18px; }}
+QMenu::item:selected {{ background: {hover}; color: {ink}; }}
+QPushButton#more {{ padding: 7px 12px; }}
+QPushButton#more::menu-indicator {{ width: 0; }}
 QFrame#drop {{ border: 1px dashed {border}; border-radius: 6px; background: {surface}; }}
 QFrame#drop[over="true"] {{ border: 1px solid {accent}; background: {hover}; }}
 QPushButton {{ background: {surface}; border: 1px solid {border}; border-radius: 5px; padding: 7px 14px; }}
@@ -611,7 +622,10 @@ class ImportPage(QWidget):
         self.stack.addWidget(w)
 
     def launch(self):
-        if not open_launcher():
+        record = self.win.settings.record(self.pack.id) if self.pack else None
+        if record:
+            self.win.play(record)
+        elif not open_launcher():
             notice(self.win, "ランチャーを開けませんでした", "Minecraft Launcher を手動で開いてください。")
 
     def on_installed(self, payload):
@@ -667,52 +681,147 @@ class ImportPage(QWidget):
 
 # ------------------------------------------------------------------ 導入済み
 
+def profile_pixmap(icon, size):
+    """ランチャーのアイコン（data URI の PNG）を絵にする。無ければ None"""
+    if isinstance(icon, str) and icon.startswith("data:image/png;base64,"):
+        pix = QPixmap()
+        try:
+            import base64
+            if pix.loadFromData(base64.b64decode(icon.split(",", 1)[1])):
+                return pix.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio,
+                                  Qt.TransformationMode.SmoothTransformation)
+        except ValueError:
+            pass
+    return None
+
+
+class PackCard(QFrame):
+    CARD_WIDTH = 300
+
+    def __init__(self, page, record):
+        super().__init__()
+        self.setObjectName("card")
+        self.setMinimumWidth(self.CARD_WIDTH - 40)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        r = record
+        profile = core.get_profile(r.get("launcher_dir", ""), r.get("profile", "")) or {}
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 16, 16, 14)
+        lay.setSpacing(12)
+
+        top = QHBoxLayout()
+        top.setSpacing(12)
+        tile = QLabel()
+        tile.setObjectName("tile")
+        tile.setFixedSize(52, 52)
+        tile.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        pix = profile_pixmap(profile.get("icon"), 52)
+        if pix:
+            tile.setPixmap(pix)
+            tile.setStyleSheet("background: transparent;")
+        else:
+            tile.setText((r.get("name") or "?")[:1])
+        top.addWidget(tile, 0, Qt.AlignmentFlag.AlignTop)
+        text = QVBoxLayout()
+        text.setSpacing(3)
+        name = Elided(r.get("name", ""))
+        name.setObjectName("h2")
+        text.addWidget(name)
+        text.addWidget(label(f"{r.get('minecraft', '')}  ・  {r.get('loader', '')}", "sub"))
+        played = r.get("last_played")
+        text.addWidget(label(f"最後に遊んだ日  {played}" if played else f"導入した日  {r.get('installed_at', '')}", "sub"))
+        text.addStretch(1)
+        top.addLayout(text, 1)
+        lay.addLayout(top)
+
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        missing = not profile
+        play = button("遊ぶ", "primary", lambda _=False: page.win.play(r))
+        play.setEnabled(not missing)
+        buttons.addWidget(play, 1)
+        more = button("その他", "more")
+        menu = QMenu(more)
+        menu.addAction("ゲームフォルダを開く", lambda: open_path(r.get("game_dir", "")))
+        menu.addAction("mods フォルダを開く", lambda: open_path(str(Path(r.get("game_dir", "")) / "mods")))
+        menu.addSeparator()
+        menu.addAction("ランチャーから外す", lambda: page.remove(r))
+        more.setMenu(menu)
+        buttons.addWidget(more)
+        lay.addLayout(buttons)
+        if missing:
+            note = label("ランチャーに見つかりません。もう一度導入してください。", "bad", wrap=True)
+            lay.insertWidget(1, note)
+
+
 class InstalledPage(QWidget):
     def __init__(self, win):
         super().__init__()
         self.win = win
+        self.cards = []
+        self.columns = 0
         lay = page_layout(self)
         lay.addWidget(label("導入済み", "h1"))
         lay.addSpacing(8)
-        lay.addWidget(label("このツールで導入した起動構成の一覧です。", "sub"))
+        lay.addWidget(label("このツールで導入した起動構成です。「遊ぶ」で Minecraft Launcher を開きます。", "sub"))
         lay.addSpacing(16)
+        self.status = label("", "status", wrap=True)
+        self.status.hide()
+        lay.addWidget(self.status)
+        lay.addSpacing(4)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.holder = QWidget()
         self.holder.setObjectName("page")
-        self.items = QVBoxLayout(self.holder)
-        self.items.setContentsMargins(0, 0, 0, 0)
-        self.items.setSpacing(0)
+        outer = QVBoxLayout(self.holder)
+        outer.setContentsMargins(0, 8, 4, 0)
+        self.grid = QGridLayout()
+        self.grid.setSpacing(14)
+        outer.addLayout(self.grid)
+        self.empty = label("まだ導入したものはありません。「導入」から共有を読み込むと、ここに並びます。", "sub", wrap=True)
+        outer.addWidget(self.empty)
+        outer.addStretch(1)
         self.scroll.setWidget(self.holder)
+        self.scroll.viewport().installEventFilter(self)
         lay.addWidget(self.scroll, 1)
         self.refresh()
 
+    def show_status(self, text):
+        self.status.setText(text)
+        self.status.setVisible(bool(text))
+
     def refresh(self):
-        while self.items.count():
-            item = self.items.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-        records = list(reversed(self.win.settings["installed"]))
-        if not records:
-            self.items.addWidget(label("まだ導入したものはありません。", "sub"))
-        for r in records:
-            box = QWidget()
-            lay = QVBoxLayout(box)
-            lay.setContentsMargins(0, 14, 0, 14)
-            lay.setSpacing(3)
-            lay.addWidget(label(r.get("name", ""), "h2"))
-            lay.addWidget(label(f"Minecraft {r.get('minecraft', '')}  ・  {r.get('loader', '')}  ・  {r.get('installed_at', '')}", "sub"))
-            path = Elided(r.get("game_dir", ""), dim=True)
-            lay.addWidget(path)
-            lay.addSpacing(6)
-            buttons = QHBoxLayout()
-            buttons.addWidget(button("フォルダを開く", slot=lambda _=False, p=r.get("game_dir", ""): open_path(p)))
-            buttons.addWidget(button("ランチャーから外す", "danger", lambda _=False, rec=r: self.remove(rec)))
-            buttons.addStretch(1)
-            lay.addLayout(buttons)
-            self.items.addWidget(box)
-            self.items.addWidget(rule())
-        self.items.addStretch(1)
+        for card in self.cards:
+            self.grid.removeWidget(card)
+            card.hide()
+            card.setParent(None)
+            card.deleteLater()
+        records = sorted(self.win.settings["installed"],
+                         key=lambda r: (max(r.get("last_played") or "", r.get("installed_at") or ""), bool(r.get("last_played"))),
+                         reverse=True)
+        self.cards = [PackCard(self, r) for r in records]
+        self.empty.setVisible(not self.cards)
+        self.columns = 0
+        self.arrange()
+
+    def arrange(self):
+        width = max(1, self.scroll.viewport().width() - 4)
+        columns = max(1, min(3, (width + 14) // (PackCard.CARD_WIDTH + 14)))
+        if columns == self.columns and all(self.grid.indexOf(c) >= 0 for c in self.cards):
+            return
+        self.columns = columns
+        for card in self.cards:
+            self.grid.removeWidget(card)
+        for i, card in enumerate(self.cards):
+            self.grid.addWidget(card, i // columns, i % columns)
+        for c in range(3):
+            self.grid.setColumnStretch(c, 1 if c < columns else 0)
+
+    def eventFilter(self, obj, event):
+        if obj is self.scroll.viewport() and event.type() == QEvent.Type.Resize:
+            QTimer.singleShot(0, self.arrange)
+        return False
 
     def remove(self, record):
         if not ask(self, "ランチャーから外す",
@@ -728,6 +837,7 @@ class InstalledPage(QWidget):
             notice(self.win, "外せませんでした", str(error), QMessageBox.Icon.Warning)
             return
         self.win.settings.drop_record(record["id"])
+        self.show_status("")
         self.refresh()
 
 
@@ -947,6 +1057,32 @@ class Main(QWidget):
     def go(self, index):
         self.pages.setCurrentIndex(index)
         self.nav_buttons[index].setChecked(True)
+
+    def play(self, record):
+        """起動構成を一覧の一番上にしてから、Minecraft Launcher を開く"""
+        page = self.installed_page
+        name = record.get("name", "")
+        running = core.launcher_running()
+        if not running:
+            try:
+                core.touch_profile(record["launcher_dir"], record["profile"])
+            except core.PackError as error:
+                notice(self, "起動できませんでした", str(error), QMessageBox.Icon.Warning)
+                return
+        record = {**record, "last_played": datetime.now().strftime("%Y-%m-%d %H:%M")}
+        self.settings.put_record(record)
+        if not open_launcher():
+            notice(self, "ランチャーを開けませんでした", "Minecraft Launcher を手動で開いて、「" + name + "」を選んでください。")
+            return
+        if running:
+            text = (f"Minecraft Launcher はすでに開いています。「プレイ」ボタンの左のメニューで「{name}」を選んでから、"
+                    "「プレイ」を押してください。")
+        else:
+            text = (f"Minecraft Launcher を開きました。「プレイ」ボタンの左のメニューが「{name}」になっているのを確かめて、"
+                    "「プレイ」を押してください。")
+        page.refresh()
+        page.show_status(text)
+        self.go(1)
 
     def busy(self, on):
         self.working = on

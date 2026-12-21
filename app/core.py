@@ -620,6 +620,24 @@ def remove_profile(launcher_dir, key):
     return False
 
 
+def get_profile(launcher_dir, key):
+    try:
+        profile = _load_profiles(launcher_dir).get("profiles", {}).get(key)
+    except PackError:
+        return None
+    return profile if isinstance(profile, dict) else None
+
+
+def touch_profile(launcher_dir, key):
+    """最後に使った日時を今にする（ランチャーの一覧で一番上に来る）"""
+    data = _load_profiles(launcher_dir)
+    profile = data.get("profiles", {}).get(key)
+    if not isinstance(profile, dict):
+        raise PackError("ランチャーにこの起動構成が見つかりません。もう一度導入してください。")
+    profile["lastUsed"] = now_iso()
+    write_json(_profiles_path(launcher_dir), data)
+
+
 def has_profile(launcher_dir, key):
     try:
         return key in _load_profiles(launcher_dir).get("profiles", {})

@@ -464,10 +464,28 @@ def test_prism_install_copies_options(tmp_path, monkeypatch):
     install.run_install(pack, install.Options(launcher_dir=launcher, game_dir=game, memory_mb=4096, add_server=False),
                         lambda *a: None, threading.Event())
     assert (game / "mods" / "a.jar").exists() and not (game / "mods" / "off.jar.disabled").exists()
-    assert (game / "config" / "c.toml").exists() and (game / "options.txt").read_text(encoding="utf-8").startswith("lang:en_us")
+    assert (game / "config" / "c.toml").exists() and (game / "options.txt").read_text(encoding="utf-8").splitlines()[0] == "lang:ja_jp"
 
 
 def test_java_args_match_launcher_defaults():
     # Minecraft Launcher の既定値と同じ並び（綴りを間違えると Java が起動しない）
     assert core.java_args(4096) == ("-Xmx4096M -XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:G1NewSizePercent=20 "
                                     "-XX:G1ReservePercent=20 -XX:MaxGCPauseMillis=50 -XX:G1HeapRegionSize=32M")
+
+
+def test_japanese_only_first_time(tmp_path):
+    opt = tmp_path / "options.txt"
+    opt.write_text("fov:0.5\nlang:en_us\n", encoding="utf-8")
+    install.set_japanese(opt)
+    assert opt.read_text(encoding="utf-8").splitlines() == ["lang:ja_jp", "fov:0.5"]
+    install.set_japanese(tmp_path / "new.txt")
+    assert (tmp_path / "new.txt").read_text(encoding="utf-8") == "lang:ja_jp\n"
+
+
+def test_touch_profile(tmp_path):
+    launcher = make_launcher(tmp_path / "mc")
+    core.set_profile(launcher, "modpacksetup-x", {"name": "x", "lastUsed": "1970-01-01T00:00:00.000Z"})
+    core.touch_profile(launcher, "modpacksetup-x")
+    assert core.get_profile(launcher, "modpacksetup-x")["lastUsed"] > "2020"
+    with pytest.raises(core.PackError):
+        core.touch_profile(launcher, "modpacksetup-missing")
