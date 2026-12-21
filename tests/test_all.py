@@ -465,3 +465,9 @@ def test_prism_install_copies_options(tmp_path, monkeypatch):
                         lambda *a: None, threading.Event())
     assert (game / "mods" / "a.jar").exists() and not (game / "mods" / "off.jar.disabled").exists()
     assert (game / "config" / "c.toml").exists() and (game / "options.txt").read_text(encoding="utf-8").startswith("lang:en_us")
+
+
+def test_java_args_match_launcher_defaults():
+    # Minecraft Launcher の既定値と同じ並び（綴りを間違えると Java が起動しない）
+    assert core.java_args(4096) == ("-Xmx4096M -XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:G1NewSizePercent=20 "
+                                    "-XX:G1ReservePercent=20 -XX:MaxGCPauseMillis=50 -XX:G1HeapRegionSize=32M")
