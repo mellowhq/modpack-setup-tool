@@ -35,7 +35,7 @@ def make_pack(root, jars=("a.jar", "b.jar"), **extra):
 def make_launcher(path):
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
-    (path / "launcher_profiles.json").write_text(json.dumps({"profiles": {"old": {"name": "x"}}, "settings": {"a": 1}}))
+    (path / "launcher_profiles.json").write_text(json.dumps({"profiles": {"old": {"name": "x"}}, "settings": {"a": 1}}), encoding="utf-8")
     return path
 
 
@@ -119,12 +119,12 @@ def test_profiles_roundtrip(tmp_path):
     launcher = make_launcher(tmp_path / "mc")
     core.backup_profiles(launcher)
     core.set_profile(launcher, "k", {"name": "N", "gameDir": "D"})
-    data = json.loads((launcher / "launcher_profiles.json").read_text())
+    data = json.loads((launcher / "launcher_profiles.json").read_text(encoding="utf-8"))
     assert data["profiles"]["k"]["name"] == "N" and "created" in data["profiles"]["k"]
     assert data["profiles"]["old"]["name"] == "x" and data["settings"] == {"a": 1}
     created = data["profiles"]["k"]["created"]
     core.set_profile(launcher, "k", {"name": "N2"})
-    assert json.loads((launcher / "launcher_profiles.json").read_text())["profiles"]["k"]["created"] == created
+    assert json.loads((launcher / "launcher_profiles.json").read_text(encoding="utf-8"))["profiles"]["k"]["created"] == created
     assert core.has_profile(launcher, "k") and core.remove_profile(launcher, "k") and not core.has_profile(launcher, "k")
     assert (launcher / "launcher_profiles.json.modpacksetup.bak").is_file()
 
@@ -132,7 +132,7 @@ def test_profiles_roundtrip(tmp_path):
 def test_launcher_errors(tmp_path):
     with pytest.raises(core.PackError):
         core.set_profile(tmp_path, "k", {})
-    (tmp_path / "launcher_profiles.json").write_text("{broken")
+    (tmp_path / "launcher_profiles.json").write_text("{broken", encoding="utf-8")
     with pytest.raises(core.PackError):
         core.set_profile(tmp_path, "k", {})
 
@@ -221,7 +221,7 @@ def test_full_install(tmp_path, monkeypatch):
     launcher = make_launcher(tmp_path / "mc")
     root = make_pack(tmp_path / "p")
     (root / "config").mkdir()
-    (root / "config" / "a.toml").write_text("x")
+    (root / "config" / "a.toml").write_text("x", encoding="utf-8")
     (root / "icon.png").write_bytes(b"\x89PNG")
     pack = core.load_pack(root)
     monkeypatch.setattr(loaders, "install_loader", lambda *a, **k: "neoforge-21.1.268")
@@ -230,15 +230,15 @@ def test_full_install(tmp_path, monkeypatch):
     result = install.run_install(pack, install.Options(launcher, game, 6144), lambda f, t: seen.append(f), Never())
     assert seen[0] == 0.0 and seen[-1] == 1.0 and seen == sorted(seen)
     assert result.copied == 2 and result.server_added and result.version_id == "neoforge-21.1.268"
-    profile = json.loads((launcher / "launcher_profiles.json").read_text())["profiles"][core.profile_key(pack.id)]
+    profile = json.loads((launcher / "launcher_profiles.json").read_text(encoding="utf-8"))["profiles"][core.profile_key(pack.id)]
     assert profile["lastVersionId"] == "neoforge-21.1.268" and profile["gameDir"] == str(game) and "-Xmx6144M" in profile["javaArgs"]
     assert profile["icon"].startswith("data:image/png;base64,")
-    assert (game / "config" / "a.toml").read_text() == "x" and (game / "options.txt").read_text().startswith("lang:ja_jp")
+    assert (game / "config" / "a.toml").read_text(encoding="utf-8") == "x" and (game / "options.txt").read_text(encoding="utf-8").startswith("lang:ja_jp")
     assert [s["ip"] for s in nbt.loads((game / "servers.dat").read_bytes())[1]["servers"]] == ["magic.oqiba.com"]
     # 利用者が直した設定は、再導入で上書きしない
-    (game / "config" / "a.toml").write_text("mine")
+    (game / "config" / "a.toml").write_text("mine", encoding="utf-8")
     install.run_install(pack, install.Options(launcher, game, 6144), lambda f, t: None, Never())
-    assert (game / "config" / "a.toml").read_text() == "mine"
+    assert (game / "config" / "a.toml").read_text(encoding="utf-8") == "mine"
     assert len(nbt.loads((game / "servers.dat").read_bytes())[1]["servers"]) == 1  # 2回目に増えない
 
 
@@ -280,7 +280,7 @@ def test_java_detection(tmp_path, monkeypatch):
     launcher = tmp_path / "mc"
     exe = launcher / "runtime" / "java-runtime-delta" / "linux" / "java-runtime-delta" / "bin" / "java"
     exe.parent.mkdir(parents=True)
-    exe.write_text('#!/bin/sh\necho \'openjdk version "21.0.3" 2024-04-16\' >&2\n')
+    exe.write_text('#!/bin/sh\necho \'openjdk version "21.0.3" 2024-04-16\' >&2\n', encoding="utf-8")
     exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", "/nonexistent")
     monkeypatch.delenv("JAVA_HOME", raising=False)
@@ -292,7 +292,7 @@ def test_java_detection(tmp_path, monkeypatch):
 @posix
 def test_java8_style_version(tmp_path):
     exe = tmp_path / "java"
-    exe.write_text('#!/bin/sh\necho \'java version "1.8.0_391"\' >&2\n')
+    exe.write_text('#!/bin/sh\necho \'java version "1.8.0_391"\' >&2\n', encoding="utf-8")
     exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
     assert loaders.java_major(exe) == 8
 
@@ -306,7 +306,7 @@ def test_installer_flag_fallback_and_new_version(tmp_path, monkeypatch):
 if [ "$3" = "--installClient" ]; then echo "--installClient is not a recognized option"; exit 1; fi
 mkdir -p "{launcher}/versions/neoforge-21.1.268" && echo '{{}}' > "{launcher}/versions/neoforge-21.1.268/neoforge-21.1.268.json"
 echo done
-""")
+""", encoding="utf-8")
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
     web = tmp_path / "web" / "releases" / "net" / "neoforged" / "neoforge" / "21.1.268"
     web.mkdir(parents=True)
@@ -332,7 +332,7 @@ echo done
 def test_installer_failure_message(tmp_path, monkeypatch):
     launcher = make_launcher(tmp_path / "mc")
     fake = tmp_path / "java"
-    fake.write_text('#!/bin/sh\necho "boom: something broke"; exit 3\n')
+    fake.write_text('#!/bin/sh\necho "boom: something broke"; exit 3\n', encoding="utf-8")
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
     jar = tmp_path / "i.jar"
     jar.write_bytes(b"x")
