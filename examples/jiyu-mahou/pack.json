@@ -1,0 +1,14 @@
+{
+  "name": "自由世界 魔法使い",
+  "minecraft": "1.21.1",
+  "loader": "neoforge",
+  "loaderVersion": "21.1.268",
+  "memoryMb": 6144,
+  "packVersion": "1.0",
+  "author": "める",
+  "notes": "魔法とボス戦のサーバー用",
+  "server": {
+    "name": "自由世界 魔法使い",
+    "address": "magic.oqiba.com"
+  }
+}

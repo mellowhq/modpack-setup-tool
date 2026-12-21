@@ -1,0 +1,192 @@
+"""共有フォルダの中身を、ランチャーのプロファイルとして仕上げる一連の流れ"""
+import base64
+import os
+import shutil
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+import core
+import loaders
+import net
+import nbt
+from core import MANIFEST, PackError
+
+EXTRA_DIRS = ("config", "resourcepacks", "shaderpacks")
+
+
+@dataclass
+class Options:
+    launcher_dir: Path
+    game_dir: Path
+    memory_mb: int
+    add_server: bool = True
+
+
+@dataclass
+class Result:
+    version_id: str
+    game_dir: Path
+    copied: int = 0
+    downloaded: int = 0
+    removed: int = 0
+    extra: int = 0
+    server_added: bool = False
+
+
+def total_ram_mb():
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            class Status(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong), ("total", ctypes.c_ulonglong),
+                            ("avail", ctypes.c_ulonglong), ("tpf", ctypes.c_ulonglong), ("apf", ctypes.c_ulonglong),
+                            ("tv", ctypes.c_ulonglong), ("av", ctypes.c_ulonglong), ("ave", ctypes.c_ulonglong)]
+            s = Status()
+            s.length = ctypes.sizeof(Status)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(s))
+            return int(s.total // (1024 * 1024))
+        return int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // (1024 * 1024))
+    except (OSError, ValueError, AttributeError):
+        return 8192
+
+
+def default_memory(pack):
+    limit = max(2048, int(total_ram_mb() * 0.6) // 512 * 512)
+    return min(pack.memory_mb or 4096, limit)
+
+
+def memory_choices():
+    top = max(2048, int(total_ram_mb() * 0.75))
+    return [gb * 1024 for gb in (2, 3, 4, 6, 8, 12, 16) if gb * 1024 <= top] or [2048]
+
+
+def scaled(progress, start, end):
+    return lambda fraction, text: progress(start + (end - start) * max(0.0, min(1.0, fraction)), text)
+
+
+def read_manifest(game_dir):
+    data = core.read_json(Path(game_dir) / MANIFEST, {})
+    files = data.get("files") if isinstance(data, dict) else None
+    return files if isinstance(files, dict) else {}
+
+
+def sync_mods(pack, game_dir, progress, cancel):
+    mods_dir = Path(game_dir) / "mods"
+    mods_dir.mkdir(parents=True, exist_ok=True)
+    old = read_manifest(game_dir)
+    wanted = {p.name: p for p in pack.local_mods}
+    remote = {m.file: m for m in pack.remote_mods}
+    names = list(wanted) + list(remote)
+    stats = {"copied": 0, "downloaded": 0, "removed": 0}
+    new_manifest = {}
+
+    for name in old:  # 前回このアプリが入れて、今回は無くなったMOD
+        if name not in wanted and name not in remote and core.safe_name(name):
+            target = mods_dir / name
+            if target.is_file():
+                target.unlink()
+                stats["removed"] += 1
+
+    count = max(1, len(names))
+    for i, name in enumerate(names):
+        if cancel.is_set():
+            raise net.Cancelled()
+        base, span = i / count, 1 / count
+        target = mods_dir / name
+        if name in wanted:
+            src = wanted[name]
+            progress(base, f"MOD をコピーしています（{i + 1}/{len(names)}）{name}")
+            if not target.is_file() or target.stat().st_size != src.stat().st_size or core.sha1_of(target) != core.sha1_of(src):
+                shutil.copy2(src, target)
+                stats["copied"] += 1
+            new_manifest[name] = core.sha1_of(target)
+        else:
+            mod = remote[name]
+            progress(base, f"MOD をダウンロードしています（{i + 1}/{len(names)}）{name}")
+            if not (target.is_file() and mod.sha1 and core.sha1_of(target) == mod.sha1):
+                try:
+                    net.download(mod.url, target, sha1=mod.sha1, sha512=mod.sha512,
+                                 progress=lambda f, b=base, s=span, n=name: progress(b + s * f, f"MOD をダウンロードしています {n}"),
+                                 cancel=cancel, timeout=90)
+                except net.Cancelled:
+                    raise
+                except ValueError as error:
+                    raise PackError(str(error))
+                except Exception as error:
+                    raise PackError(f"{name} を取得できませんでした。\n" + net.explain(error))
+                stats["downloaded"] += 1
+            new_manifest[name] = core.sha1_of(target)
+    core.write_json(Path(game_dir) / MANIFEST, {"pack": pack.id, "files": new_manifest})
+    managed = {n.lower() for n in new_manifest}
+    stats["extra"] = sum(1 for p in mods_dir.iterdir() if p.is_file() and p.suffix.lower() == ".jar" and p.name.lower() not in managed)
+    progress(1.0, "MOD の配置が終わりました")
+    return stats
+
+
+def copy_missing(src, dst):
+    for path in Path(src).rglob("*"):
+        if path.is_file():
+            rel = path.relative_to(src)
+            target = Path(dst) / rel
+            if not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, target)
+
+
+def check_space(pack, game_dir):
+    probe = Path(game_dir)
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    need = int(pack.local_bytes * 1.2) + 600 * 1024 * 1024
+    if shutil.disk_usage(probe).free < need:
+        raise PackError("インストール先の空き容量が足りません。別の場所を選ぶか、容量を空けてください。")
+
+
+def icon_value(pack):
+    if pack.icon and pack.icon.stat().st_size < 300 * 1024:
+        return "data:image/png;base64," + base64.b64encode(pack.icon.read_bytes()).decode("ascii")
+    return "Crafting_Table"
+
+
+def run_install(pack, opt, progress, cancel, log=lambda text: None):
+    launcher = Path(opt.launcher_dir)
+    game_dir = Path(opt.game_dir)
+    if not core.valid_launcher_dir(launcher):
+        raise PackError("Minecraft Launcher のフォルダが正しくありません（launcher_profiles.json がありません）。")
+    try:
+        progress(0.0, "準備しています")
+        check_space(pack, game_dir)
+        game_dir.mkdir(parents=True, exist_ok=True)
+        core.backup_profiles(launcher)
+
+        version_id = loaders.install_loader(pack, launcher, scaled(progress, 0.02, 0.45), cancel, log)
+        if cancel.is_set():
+            raise net.Cancelled()
+        stats = sync_mods(pack, game_dir, scaled(progress, 0.45, 0.90), cancel)
+
+        progress(0.91, "設定ファイルを置いています")
+        for name in EXTRA_DIRS:
+            if (pack.root / name).is_dir():
+                copy_missing(pack.root / name, game_dir / name)
+        options = game_dir / "options.txt"
+        if not options.exists():
+            options.write_text("lang:ja_jp\n", encoding="utf-8")
+
+        server_added = False
+        if opt.add_server and pack.server_address:
+            progress(0.94, "参加先のサーバーを登録しています")
+            try:
+                server_added = nbt.add_server(game_dir / "servers.dat", pack.server_name, pack.server_address)
+            except (ValueError, OSError):
+                server_added = False  # 登録できなくても、導入そのものは続ける
+
+        progress(0.97, "ランチャーにプロファイルを追加しています")
+        core.set_profile(launcher, core.profile_key(pack.id), {
+            "name": pack.name, "type": "custom", "lastVersionId": version_id, "gameDir": str(game_dir),
+            "javaArgs": core.java_args(opt.memory_mb), "icon": icon_value(pack), "lastUsed": core.now_iso()})
+        progress(1.0, "完了しました")
+    except OSError as error:
+        raise PackError(f"ファイルの書き込みに失敗しました。\n{error}")
+    return Result(version_id, game_dir, stats["copied"], stats["downloaded"], stats["removed"], stats["extra"], server_added)
