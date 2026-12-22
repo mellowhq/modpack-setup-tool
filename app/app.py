@@ -10,7 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFontMetrics, QIcon, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QFileDialog, QFrame, QGridLayout,
-                               QHBoxLayout, QLabel, QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea,
+                               QHBoxLayout, QLabel, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
                                QSizePolicy,
                                QStackedWidget, QVBoxLayout, QWidget)
 
@@ -55,6 +55,9 @@ QFrame#card:hover {{ border-color: {border}; }}
 QLabel#tile {{ background: {hover}; color: {sub}; border-radius: 6px; font-size: 20px; font-weight: bold; }}
 QLabel#status {{ color: {ink}; background: {surface}; border: 1px solid {line}; border-left: 3px solid {accent};
                  padding: 10px 14px; }}
+QPlainTextEdit#log {{ background: {surface}; border: 1px solid {line}; border-radius: 5px; padding: 6px;
+                      font-family: "Cascadia Mono", Consolas, "MS Gothic", monospace; font-size: 12px;
+                      selection-background-color: {accent}; selection-color: {on_accent}; }}
 QMenu {{ background: {surface}; border: 1px solid {border}; padding: 4px; }}
 QMenu::item {{ padding: 7px 18px; }}
 QMenu::item:selected {{ background: {hover}; color: {ink}; }}
@@ -190,6 +193,7 @@ class Segmented(QWidget):
             b.setObjectName("seg")
             b.setCheckable(True)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setMinimumWidth(QFontMetrics(b.font()).horizontalAdvance(text) + 40)
             b.clicked.connect(lambda _=False: self.changed.emit())
             self.group.addButton(b)
             self.lay.addWidget(b)
@@ -841,6 +845,147 @@ class InstalledPage(QWidget):
         self.refresh()
 
 
+class LogsPage(QWidget):
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.text = ""
+        self.path = None
+        self.record_id = None
+        lay = page_layout(self)
+        lay.addWidget(label("ログ", "h1"))
+        lay.addSpacing(8)
+        lay.addWidget(label("うまく起動しないときは、ここからログをコピーして、共有をくれた人に送ってください。", "sub", wrap=True))
+        lay.addSpacing(18)
+
+        pick = QHBoxLayout()
+        pick.setSpacing(10)
+        self.profile_label = label("起動構成", "sub")
+        pick.addWidget(self.profile_label)
+        self.profile = button("", "more")
+        self.profile_menu = QMenu(self.profile)
+        self.profile.setMenu(self.profile_menu)
+        pick.addWidget(self.profile)
+        pick.addStretch(1)
+        lay.addLayout(pick)
+        lay.addSpacing(12)
+        self.kind = Segmented()
+        self.kind.changed.connect(self.load)
+        lay.addWidget(self.kind)
+        lay.addSpacing(10)
+        self.hint = label("", "sub", wrap=True)
+        lay.addWidget(self.hint)
+        lay.addSpacing(8)
+
+        self.view = QPlainTextEdit()
+        self.view.setObjectName("log")
+        self.view.setReadOnly(True)
+        self.view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.view.setTabStopDistance(QFontMetrics(self.view.font()).horizontalAdvance(" ") * 4)
+        lay.addWidget(self.view, 1)
+        lay.addSpacing(12)
+
+        bottom = QHBoxLayout()
+        bottom.setSpacing(8)
+        self.only = Check("エラーと警告だけ")
+        self.only.toggled.connect(lambda _=False: self.show_text())
+        bottom.addWidget(self.only)
+        bottom.addStretch(1)
+        self.status = label("", "sub")
+        bottom.addWidget(self.status)
+        bottom.addWidget(button("最新にする", None, self.load))
+        self.folder_btn = button("場所を開く", None, self.open_folder)
+        bottom.addWidget(self.folder_btn)
+        self.copy_btn = button("コピー", "primary", self.copy)
+        bottom.addWidget(self.copy_btn)
+        lay.addLayout(bottom)
+
+        self.kind.set_items([(name, key) for key, name, _, _ in core.log_sources("", "")], "game")
+        self.refresh()
+
+    def records(self):
+        return sorted(self.win.settings["installed"],
+                      key=lambda r: max(r.get("last_played") or "", r.get("installed_at") or ""), reverse=True)
+
+    def refresh(self):
+        records = self.records()
+        if self.record_id not in [r["id"] for r in records]:
+            self.record_id = records[0]["id"] if records else None
+        self.profile_menu.clear()
+        for r in records:
+            self.profile_menu.addAction(r["name"], lambda rid=r["id"]: self.pick(rid))
+        self.profile.setVisible(bool(records))
+        self.profile_label.setVisible(bool(records))
+        self.load()
+
+    def pick(self, record_id):
+        self.record_id = record_id
+        self.load()
+
+    def current_record(self):
+        return self.win.settings.record(self.record_id) if self.record_id else None
+
+    def launcher_dir(self):
+        record = self.current_record()
+        if record and core.valid_launcher_dir(record.get("launcher_dir", "")):
+            return record["launcher_dir"]
+        saved = self.win.settings["launcher_dir"]
+        return saved if core.valid_launcher_dir(saved) else core.detect_launcher_dir()
+
+    def load(self):
+        record = self.current_record()
+        self.profile.setText(f"{record['name']}  ▾" if record else "")
+        key = self.kind.currentData()
+        sources = {k: (path, hint) for k, _, path, hint in core.log_sources(self.launcher_dir(), record and record.get("game_dir"))}
+        path, hint = sources.get(key, (None, ""))
+        needs_profile = key in ("game", "crash")
+        self.path = path
+        self.hint.setText(hint + (f"（{record['name']}）" if needs_profile and record else ""))
+        text = core.read_tail(path) if path else None
+        if needs_profile and not record:
+            self.text, empty = "", "導入した起動構成がまだありません。"
+        elif text is None:
+            self.text = ""
+            empty = {"crash": "クラッシュの記録はありません。", "game": "まだ一度も起動していないようです。"}.get(key, "ログが見つかりません。")
+        else:
+            self.text, empty = text, ""
+        self.empty_text = empty
+        self.show_text()
+
+    def show_text(self):
+        launcher = self.kind.currentData() == "launcher"
+        wrap = QPlainTextEdit.LineWrapMode
+        self.view.setLineWrapMode(wrap.WidgetWidth if self.only.isChecked() else wrap.NoWrap)
+        text = core.problems_only(self.text, launcher) if self.only.isChecked() and self.text else self.text
+        if not self.text:
+            self.view.setPlainText(self.empty_text)
+        elif not text:
+            self.view.setPlainText("エラーや警告は見つかりませんでした。")
+        else:
+            self.view.setPlainText(text)
+            self.view.verticalScrollBar().setValue(self.view.verticalScrollBar().maximum())
+        self.copy_btn.setEnabled(bool(self.text and text))
+        self.folder_btn.setEnabled(bool(self.path and Path(self.path).parent.is_dir()))
+        lines = text.count("\n") + 1 if self.text and text else 0
+        self.status.setText(f"{lines} 行" if lines else "")
+
+    def copy(self):
+        text = self.view.toPlainText()
+        record = self.current_record()
+        head = [f"Modpack Setup Tool v{VERSION}"]
+        if record:
+            head.append(f"{record['name']} / Minecraft {record.get('minecraft', '')} / {record.get('loader', '')}")
+        if self.path:
+            head.append(str(self.path))
+        QApplication.clipboard().setText("\n".join(head) + "\n\n" + text)
+        self.status.setText("コピーしました")
+        QTimer.singleShot(2500, self.show_text)
+
+    def open_folder(self):
+        if self.path:
+            open_path(str(Path(self.path).parent))
+
+
 # ------------------------------------------------------------------ 設定
 
 class SettingsPage(QWidget):
@@ -1025,10 +1170,12 @@ class Main(QWidget):
         self.pages = QStackedWidget()
         self.import_page = ImportPage(self)
         self.installed_page = InstalledPage(self)
+        self.logs_page = LogsPage(self)
         self.settings_page = SettingsPage(self)
         self.nav = QButtonGroup(self)
         self.nav_buttons = []
-        for i, (text, page) in enumerate((("導入", self.import_page), ("導入済み", self.installed_page), ("設定", self.settings_page))):
+        for i, (text, page) in enumerate((("導入", self.import_page), ("導入済み", self.installed_page),
+                                          ("ログ", self.logs_page), ("設定", self.settings_page))):
             b = button(text, "nav")
             b.setCheckable(True)
             b.clicked.connect(lambda _=False, n=i: self.go(n))
@@ -1057,6 +1204,8 @@ class Main(QWidget):
     def go(self, index):
         self.pages.setCurrentIndex(index)
         self.nav_buttons[index].setChecked(True)
+        if self.pages.widget(index) is self.logs_page:
+            self.logs_page.refresh()
 
     def play(self, record):
         """起動構成を一覧の一番上にしてから、Minecraft Launcher を開く"""

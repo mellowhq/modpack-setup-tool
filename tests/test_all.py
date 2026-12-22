@@ -1,6 +1,7 @@
 import hashlib
 import http.server
 import json
+import os
 import stat
 import sys
 import threading
@@ -529,3 +530,36 @@ def test_resolve_latest_neoforge(monkeypatch):
     loaders.resolve_loader_version(pack)
     assert pack.loader_version == "21.1.268"
     assert loaders.neoforge_prefix("26.1") == "26.1." and loaders.neoforge_prefix("1.21") == "21.0."
+
+
+def test_read_tail_and_problems(tmp_path):
+    log = tmp_path / "latest.log"
+    log.write_bytes(("[INFO] ok\n" * 50 + "[ERROR] boom\njava.lang.RuntimeException: x\n\tat a.b(C.java:1)\n[INFO] fine\n").encode("utf-8"))
+    text = core.read_tail(log)
+    assert text.endswith("[INFO] fine\n")
+    assert core.problems_only(text).splitlines() == ["[ERROR] boom", "java.lang.RuntimeException: x", "\tat a.b(C.java:1)"]
+    short = core.read_tail(log, limit=40)
+    assert short.startswith("（長いので") and "boom" not in short.splitlines()[0]
+    (tmp_path / "sjis.txt").write_bytes("エラー\n".encode("cp932"))
+    assert core.read_tail(tmp_path / "sjis.txt") == "エラー\n"
+    assert core.read_tail(tmp_path / "none.txt") is None
+
+
+def test_log_sources_pick_newest_crash(tmp_path):
+    game = tmp_path / "g"
+    (game / "crash-reports").mkdir(parents=True)
+    old, new = game / "crash-reports" / "a.txt", game / "crash-reports" / "b.txt"
+    old.write_text("a", encoding="utf-8"); new.write_text("b", encoding="utf-8")
+    os.utime(old, (1, 1))
+    src = {k: p for k, _, p, _ in core.log_sources(tmp_path / "mc", game)}
+    assert src["crash"] == new and src["game"] == game / "logs" / "latest.log"
+    assert src["launcher"] == tmp_path / "mc" / "launcher_log.txt"
+
+
+def test_launcher_problems_are_focused():
+    log = ("[Warning: x: TelemetryEventSink_1DS.cpp(1)] noise\n"
+           "[Error: x: localization.cpp(110)] No translation found\n"
+           "[Info: x: MinecraftJavaLoggingContext.cpp(68)] Launcher/launcher (main) Info Unrecognized VM option 'G1ReservedPercent=20'\n"
+           "[Info: x: MinecraftJavaLoggingContext.cpp(68)] Launcher/monitor (Process Monitor) Fatal Process crashed with exit code 1\n")
+    lines = core.problems_only(log, launcher=True).splitlines()
+    assert len(lines) == 2 and "Unrecognized" in lines[0] and "exit code 1" in lines[1]

@@ -754,3 +754,77 @@ JAVA_ARGS = ("-Xmx{mb}M -XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:G1NewS
 
 def java_args(memory_mb):
     return JAVA_ARGS.format(mb=memory_mb)
+
+
+# ---------------------------------------------------------------- ログ
+
+LOG_LIMIT = 768 * 1024
+PROBLEM = re.compile(r"\b(ERROR|FATAL|SEVERE|WARN(ING)?)\b|Exception|Caused by:|Unrecognized|Could not|Error:|\tat |---- Minecraft Crash Report", re.I)
+
+
+def read_tail(path, limit=LOG_LIMIT):
+    """ログの最後のほうを読む（大きいファイルは後ろだけ）。無ければ None"""
+    path = Path(path)
+    try:
+        size = path.stat().st_size
+        with open(path, "rb") as f:
+            if size > limit:
+                f.seek(size - limit)
+            data = f.read()
+    except OSError:
+        return None
+    for enc in ("utf-8", "cp932"):
+        try:
+            text = data.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        text = data.decode("utf-8", "replace")
+    if size > limit:
+        text = "（長いので最後の部分だけ表示しています）\n" + text.split("\n", 1)[-1]
+    return text.replace("\r\n", "\n")
+
+
+LAUNCHER_PROBLEM = re.compile(r"MinecraftJavaLoggingContext.*\b(Error|Fatal|Warn)\b|Unrecognized|Could not|exit code|Exception")
+
+
+def problems_only(text, launcher=False):
+    """エラー・警告と、その続きのスタックトレースだけを残す（ランチャーは雑音が多いので、ゲーム起動の失敗に絞る）"""
+    pattern = LAUNCHER_PROBLEM if launcher else PROBLEM
+    out, keep = [], False
+    for line in text.splitlines():
+        if pattern.search(line):
+            out.append(line)
+            keep = True
+        elif keep and (line.startswith(("\t", "    ", "Caused by", "...")) or not line.strip()):
+            if line.strip():
+                out.append(line)
+        else:
+            keep = False
+    return "\n".join(out)
+
+
+def newest(folder, pattern):
+    try:
+        files = [p for p in Path(folder).glob(pattern) if p.is_file()]
+    except OSError:
+        return None
+    return max(files, key=lambda p: p.stat().st_mtime, default=None)
+
+
+def log_sources(launcher_dir, game_dir):
+    """ログの種類ごとの場所。(名前, パス or None, 説明)"""
+    game = Path(game_dir) if game_dir else None
+    crash = None
+    if game:
+        crashes = [p for p in (newest(game / "crash-reports", "*.txt"), newest(game, "hs_err_pid*.log")) if p]
+        crash = max(crashes, key=lambda p: p.stat().st_mtime, default=None)
+    return [
+        ("game", "ゲーム", game / "logs" / "latest.log" if game else None, "最後に起動したときのマイクラのログです。"),
+        ("crash", "クラッシュ", crash, "落ちたときに作られる記録のうち、いちばん新しいものです。"),
+        ("launcher", "ランチャー", Path(launcher_dir) / "launcher_log.txt" if launcher_dir else None,
+         "Minecraft Launcher のログです。起動直後に止まったときは、ここに原因が出ます。"),
+        ("app", "このアプリ", data_dir() / "logs" / "install.log", "導入したときの記録です。"),
+    ]
+
