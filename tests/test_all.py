@@ -381,7 +381,7 @@ def test_pack_json_found_in_awkward_places(tmp_path):
 def test_pack_json_missing_but_mods_present(tmp_path):
     (tmp_path / "share" / "mods").mkdir(parents=True)
     (tmp_path / "share" / "mods" / "a.jar").write_bytes(b"x")
-    with pytest.raises(core.PackError, match="mods フォルダはありますが"):
+    with pytest.raises(core.PackError, match="読み取れませんでした"):
         core.load_pack(tmp_path / "share")
 
 
@@ -489,3 +489,43 @@ def test_touch_profile(tmp_path):
     assert core.get_profile(launcher, "modpacksetup-x")["lastUsed"] > "2020"
     with pytest.raises(core.PackError):
         core.touch_profile(launcher, "modpacksetup-missing")
+
+
+def jar(path, inner):
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr(inner, "x")
+
+
+def test_prism_export_without_version_files(tmp_path):
+    # Prism で minecraft フォルダだけを書き出した zip（mmc-pack.json が無い）
+    src = tmp_path / "src"
+    mods = src / "minecraft" / "mods"
+    (mods / ".index").mkdir(parents=True)
+    jar(mods / "irons_spellbooks-1.21.1-3.16.5.jar", "META-INF/neoforge.mods.toml")
+    (mods / ".index" / "a.pw.toml").write_text(
+        "filename = 'a.jar'\nx-prismlauncher-loaders = [ 'neoforge' ]\nx-prismlauncher-mc-versions = [ '1.21.1' ]\n", encoding="utf-8")
+    zp = tmp_path / "1.21.1 魔法使い.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        for f in src.rglob("*"):
+            z.write(f, f.relative_to(src).as_posix())
+    pack = core.load_pack(zp, tmp_path / "t")
+    assert (pack.name, pack.minecraft, pack.loader, pack.loader_version) == ("1.21.1 魔法使い", "1.21.1", "neoforge", "")
+    assert pack.loader_label == "NeoForge（最新の安定版）" and [p.name for p in pack.local_mods] == ["irons_spellbooks-1.21.1-3.16.5.jar"]
+
+
+def test_plain_mods_folder_guessed_from_jars(tmp_path):
+    mods = tmp_path / "share" / "mods"
+    mods.mkdir(parents=True)
+    jar(mods / "sodium-fabric-0.6.0+mc1.21.4.jar", "fabric.mod.json")
+    jar(mods / "lithium-fabric-0.14.0+mc1.21.4.jar", "fabric.mod.json")
+    pack = core.load_pack(tmp_path / "share")
+    assert (pack.name, pack.minecraft, pack.loader) == ("share", "1.21.4", "fabric")
+
+
+def test_resolve_latest_neoforge(monkeypatch):
+    xml = b"<versions><version>21.1.200</version><version>21.1.268</version><version>21.1.300-beta</version><version>21.4.10</version></versions>"
+    monkeypatch.setattr(loaders.net, "fetch_bytes", lambda url, timeout=30: xml)
+    pack = core.Pack(name="x", id="x", minecraft="1.21.1", loader="neoforge", loader_version="", root=Path("."))
+    loaders.resolve_loader_version(pack)
+    assert pack.loader_version == "21.1.268"
+    assert loaders.neoforge_prefix("26.1") == "26.1." and loaders.neoforge_prefix("1.21") == "21.0."

@@ -138,7 +138,7 @@ class Pack:
 
     @property
     def loader_label(self):
-        return f"{LOADERS[self.loader]} {self.loader_version}".strip()
+        return f"{LOADERS[self.loader]} {self.loader_version}" if self.loader_version else f"{LOADERS[self.loader]}（最新の安定版）"
 
     @property
     def folder_name(self):
@@ -285,10 +285,105 @@ def find_pack_root(folder, depth=4):
         if not nxt:
             break
         level = nxt[:200]
+    game = find_game_dir(folder)
+    if game is not None:
+        return game
     if seen_mods or Path(folder).name.lower() == "mods":
         raise PackError("mods フォルダはありますが、pack.json がありません。"
                         "Prism Launcher を使っているなら、「Export（エクスポート）」→「Prism Launcher (zip)」で作った zip をそのまま使えます。")
     raise PackError("共有の中身が見つかりません。受け取った共有フォルダ（または zip）をそのまま選んでいるか確認してください。")
+
+
+def game_dir_of(folder):
+    """MOD の入ったゲームフォルダ（mods の親）を返す。無ければ None"""
+    folder = Path(folder)
+    if folder.name.lower() == "mods" and _jars(folder):
+        return folder.parent
+    for name in ("minecraft", ".minecraft", ""):
+        game = folder / name if name else folder
+        if _jars(game / "mods"):
+            return game
+    return None
+
+
+def find_game_dir(folder, depth=3):
+    """pack.json などが無いとき、mods フォルダの入った場所を浅いところから探す"""
+    level = [Path(folder)]
+    for _ in range(depth + 1):
+        found = [d for d in level if game_dir_of(d) is not None]
+        if len(found) == 1:
+            return found[0]
+        if len(found) > 1:
+            return None
+        nxt = []
+        for d in level:
+            try:
+                nxt += [c for c in d.iterdir() if c.is_dir() and c.name.lower() not in SKIP_DIRS and not c.name.startswith(".")]
+            except OSError:
+                pass
+        if not nxt:
+            break
+        level = nxt[:200]
+    return None
+
+
+JAR_LOADER_FILES = (("META-INF/neoforge.mods.toml", "neoforge"), ("quilt.mod.json", "quilt"),
+                    ("fabric.mod.json", "fabric"), ("META-INF/mods.toml", "forge"))
+MC_IN_NAME = re.compile(r"(?<![\d.])(1\.(?:1[2-9]|2\d)(?:\.\d{1,2})?|2[5-9]\.\d{1,2}(?:\.\d{1,2})?)(?![\d.]*\d)")
+
+
+def guess_versions(game):
+    """MOD の情報から、Minecraft のバージョンとローダーを読み取る"""
+    from collections import Counter
+    mcs, loaders = Counter(), Counter()
+    index = Path(game) / "mods" / ".index"
+    if index.is_dir():
+        for toml in list(index.glob("*.pw.toml"))[:500]:
+            try:
+                text = toml.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for key, counter in (("x-prismlauncher-mc-versions", mcs), ("x-prismlauncher-loaders", loaders)):
+                m = re.search(key + r"\s*=\s*\[([^\]]*)\]", text)
+                if m:
+                    values = re.findall(r"['\"]([^'\"]+)['\"]", m.group(1))
+                    if len(values) == 1:
+                        counter[values[0].lower()] += 1
+    jars = _jars(Path(game) / "mods")
+    if not loaders:
+        for jar in jars[:150]:
+            try:
+                with zipfile.ZipFile(jar) as archive:
+                    names = set(archive.namelist())
+            except (OSError, zipfile.BadZipFile):
+                continue
+            for name, loader in JAR_LOADER_FILES:
+                if name in names:
+                    loaders[loader] += 1
+                    break
+    if not mcs:
+        for jar in jars:
+            found = set(MC_IN_NAME.findall(jar.name))
+            for v in found:
+                mcs[v] += 1
+    loader = next((l for l, _ in loaders.most_common() if l in LOADERS), "")
+    minecraft = mcs.most_common(1)[0][0] if mcs else ""
+    return minecraft, loader
+
+
+def parse_game_dir(root, name_hint=""):
+    """バージョン情報の無い書き出し（mods フォルダだけなど）を、MOD の情報から読む"""
+    game = game_dir_of(root)
+    minecraft, loader = guess_versions(game)
+    if not minecraft or not loader:
+        raise PackError("MOD はありますが、どの Minecraft・ローダー用か読み取れませんでした。"
+                        "Prism Launcher で書き出すときは、一番上の項目（インスタンス全体）にチェックを入れてください。")
+    minecraft = _check_minecraft(minecraft)
+    name = (name_hint or (root.name if root.name.lower() not in ("mods", "minecraft", ".minecraft") else "") or "Modpack").strip()[:80]
+    icon = game / "icon.png" if (game / "icon.png").is_file() else None
+    return Pack(name=name, id=slug(name), minecraft=minecraft, loader=loader, loader_version="", root=Path(root),
+                notes="バージョン情報が入っていなかったので、MOD の情報から読み取りました。ローダーは最新の安定版を入れます。",
+                server_name=name, icon=icon, local_mods=_jars(game / "mods"), content_dirs=[game], source_kind="gamedir")
 
 
 def _jars(folder):
@@ -432,6 +527,7 @@ def load_pack(source, temp_root=None):
     temp = None
     if not source.exists():
         raise PackError("選んだ場所が見つかりません。")
+    hint = source.stem if source.is_file() else source.name
     if source.is_file() and source.suffix.lower() in (".zip", ".mrpack"):
         temp = Path(temp_root or data_dir() / "tmp") / uuid.uuid4().hex[:8]
         temp.mkdir(parents=True, exist_ok=True)
@@ -453,7 +549,14 @@ def load_pack(source, temp_root=None):
     try:
         root = find_pack_root(folder)
         kind = pack_kind(root)
-        pack = parse_prism(root) if kind == "prism" else parse_mrpack(root) if kind == "mrpack" else parse_pack(root)
+        if kind == "prism":
+            pack = parse_prism(root)
+        elif kind == "mrpack":
+            pack = parse_mrpack(root)
+        elif kind == "pack":
+            pack = parse_pack(root)
+        else:
+            pack = parse_game_dir(root, "" if hint.lower() in ("mods", "minecraft", ".minecraft") else hint)
     except Exception:
         if temp:
             shutil.rmtree(temp, ignore_errors=True)

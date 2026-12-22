@@ -246,7 +246,47 @@ def install_installer_loader(pack, launcher_dir, progress, cancel, log):
     raise PackError(f"{label} の導入は終わりましたが、ランチャーに追加された版が見つかりませんでした。")
 
 
+NEOFORGE_METADATA = "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml"
+FORGE_PROMOS = "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json"
+
+
+def _num(version):
+    return tuple(int(x) for x in re.findall(r"\d+", version))
+
+
+def neoforge_prefix(mc):
+    parts = mc.split(".")
+    if parts[0] == "1":  # 1.21.1 → 21.1.
+        return f"{parts[1]}.{parts[2] if len(parts) > 2 else 0}."
+    return mc + "."  # 26.1 のような新しい番号はそのまま
+
+
+def resolve_loader_version(pack, log=lambda text: None):
+    """ローダーのバージョンが書かれていないとき、その Minecraft 用の最新の安定版を調べる"""
+    if pack.loader_version or pack.loader not in ("neoforge", "forge"):
+        return
+    try:
+        if pack.loader == "neoforge":
+            text = net.fetch_bytes(NEOFORGE_METADATA).decode("utf-8", "replace")
+            prefix = neoforge_prefix(pack.minecraft)
+            found = [v for v in re.findall(r"<version>([^<]+)</version>", text) if v.startswith(prefix)]
+            stable = [v for v in found if not re.search(r"beta|alpha|rc", v, re.I)]
+            choice = max(stable or found, key=_num, default="")
+        else:
+            promos = net.fetch_json(FORGE_PROMOS).get("promos", {})
+            choice = promos.get(f"{pack.minecraft}-recommended") or promos.get(f"{pack.minecraft}-latest") or ""
+    except PackError:
+        raise
+    except Exception as error:
+        raise PackError(f"{LOADERS[pack.loader]} の最新版を調べられませんでした。{net.explain(error)}")
+    if not choice:
+        raise PackError(f"Minecraft {pack.minecraft} 用の {LOADERS[pack.loader]} が見つかりませんでした。")
+    pack.loader_version = choice
+    log(f"{LOADERS[pack.loader]} {choice} を使います")
+
+
 def install_loader(pack, launcher_dir, progress, cancel, log=lambda text: None):
+    resolve_loader_version(pack, log)
     if pack.loader in META:
         return install_meta_loader(pack, launcher_dir, progress)
     return install_installer_loader(pack, launcher_dir, progress, cancel, log)
