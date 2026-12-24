@@ -664,7 +664,7 @@ def test_keep_old_mods(tmp_path):
     assert kept == ["a.jar", "b.jar"] and (game / "mods" / "a.jar").read_bytes() == b"new a"
 
 
-def serve(folder):
+def serve_folder(folder):
     class Handler(http.server.SimpleHTTPRequestHandler):
         def __init__(self, *a, **k):
             super().__init__(*a, directory=str(folder), **k)
@@ -681,7 +681,7 @@ def test_parallel_downloads_and_first_error(tmp_path):
     web.mkdir()
     for i in range(12):
         (web / f"m{i}.jar").write_bytes(bytes([i]) * 5000)
-    server = serve(web)
+    server = serve_folder(web)
     try:
         base = f"http://127.0.0.1:{server.server_port}/"
         mods = [core.RemoteMod(f"m{i}.jar", base + f"m{i}.jar", hashlib.sha1(bytes([i]) * 5000).hexdigest()) for i in range(12)]

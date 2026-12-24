@@ -6,8 +6,8 @@ Window {
     id: root
     width: 1140
     height: 760
-    minimumWidth: 960
-    minimumHeight: 640
+    minimumWidth: 900
+    minimumHeight: 560
     title: "Modpack Setup Tool"
     color: Theme.ground
     visible: false

@@ -1086,7 +1086,10 @@ class Backend(QObject):
             if big:
                 window.setProperty("startMaximized", True)
         else:
-            window.setPosition(screen.x() + (screen.width() - window.width()) // 2, screen.y() + (screen.height() - window.height()) // 2)
+            # 小さい画面でも、はみ出さずに真ん中へ（タイトルバーの分を残す）
+            window.resize(max(window.minimumWidth(), min(window.width(), screen.width() - 40)),
+                          max(window.minimumHeight(), min(window.height(), screen.height() - 60)))
+            window.setPosition(screen.x() + max(0, (screen.width() - window.width()) // 2), screen.y() + max(30, (screen.height() - window.height()) // 2))
         window.installEventFilter(self)
 
     def eventFilter(self, obj, event):
