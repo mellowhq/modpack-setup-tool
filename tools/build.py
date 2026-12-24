@@ -41,7 +41,7 @@ def check(folder, out):
         code = subprocess.run([str(exe), "--selftest", str(report)], env=env, timeout=180).returncode
         text = report.read_text(encoding="utf-8") if report.is_file() else "(結果なし)"
         print(f"[{mode}] {code} {text}")
-        if code or text != "ok":
+        if code or not text.startswith("ok"):
             raise SystemExit(1)
 
 

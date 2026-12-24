@@ -71,7 +71,8 @@ Window {
             visible: opacity > 0
             enabled: on
             transform: Translate { y: host.on ? 0 : Theme.move(10); Behavior on y { NumberAnimation { duration: Theme.ms(240); easing.type: Easing.OutCubic } } }
-            Behavior on opacity { NumberAnimation { duration: Theme.ms(host.on ? 200 : 90) } }
+            // 前の画面が消えてから次を出す（2つが重なって見えないように）
+            Behavior on opacity { SequentialAnimation { PauseAnimation { duration: host.on ? Theme.ms(60) : 0 } NumberAnimation { duration: Theme.ms(host.on ? 180 : 60) } } }
         }
 
         Host { on: root.page === "library" && !root.detail; LibraryPage { id: library; anchors.fill: parent; onOpened: (id, cover) => root.openDetail(id, cover) } }

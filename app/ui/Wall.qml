@@ -49,7 +49,7 @@ Item {
     property int hover: -1
 
     function each(fn) { for (let i = 0; i < cells.count; i++) { const c = cells.itemAt(i); if (c) fn(c, i % cols, Math.floor(i / cols)) } }
-    function enter() { each((c, x, y) => c.drop((x + y * 1.6) * 20 + (x * 7 + y * 13) % 5 * 12)) }
+    function enter() { each((c, x, y) => c.drop(90 + (x + y * 1.6) * 20 + (x * 7 + y * 13) % 5 * 12)) }
     function wave(fromX) { each((c, x) => { if (c.filled) c.pop(Math.abs(x - (fromX === undefined ? 0 : fromX)) * 26) }) }
     function celebrate() { each((c, x, y) => c.pop(Math.hypot(x - cols / 2, y - rows) * 46)) }
 

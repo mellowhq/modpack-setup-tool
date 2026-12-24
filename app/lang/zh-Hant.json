@@ -195,6 +195,7 @@
  "u_downloading": "正在下載",
  "u_download_failed": "更新失敗，請重試。",
  "u_installing": "正在安裝。應用程式會自動關閉並重新開啟。",
+ "later": "稍後",
  "u_dev": "從原始碼執行時無法更新",
  "s_temp": "暫存檔案",
  "s_temp_hint": "下載的 Java 和模組圖片快取。刪除後會在需要時重新產生。",

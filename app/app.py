@@ -115,13 +115,14 @@ def selftest(settings, report):
     """組み立てた exe が動くかを確かめる（公開前の自動確認用）。
     全画面・全言語・両テーマを開いて写真を残し、警告が1つでも出たら 1 を返す"""
     from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QFont, QFontInfo
     report = Path(report)
     problems = []
     app, engine, backend, window = build(settings, problems.append)
     show(window)
     steps = [("page", p) for p in ("add", "logs", "settings", "library")]
     steps += [("language", c) for c in ("en", "ko", "zh-Hans", "zh-Hant", "ja")] + [("page", "settings"), ("theme", "dark"), ("theme", "light")]
-    state = {"n": 0}
+    state = {"n": 0, "fonts": {}}
 
     def shoot(name):
         image = window.grabWindow()
@@ -134,6 +135,7 @@ def selftest(settings, report):
     def tick(done=""):
         if done:
             shoot(done)
+            state["fonts"][backend.language] = QFontInfo(QFont(backend.uiFont)).family()
         if not steps:
             app.exit(0)
             return
@@ -142,8 +144,8 @@ def selftest(settings, report):
         QTimer.singleShot(450, lambda: tick(value))
     QTimer.singleShot(1200, tick)
     app.exec()
-    problems.append(f"api: {window.rendererInterface().graphicsApi()}") if problems else None
-    report.write_text("\n".join(problems) or "ok", encoding="utf-8")
+    facts = f"{window.rendererInterface().graphicsApi().name} / " + ", ".join(f"{k}={v}" for k, v in state["fonts"].items())
+    report.write_text("\n".join(problems + [facts]) if problems else f"ok {facts}", encoding="utf-8")
     return 1 if problems else 0
 
 

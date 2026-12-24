@@ -16,7 +16,7 @@ Item {
         anchors.fill: parent
         opacity: page.open ? 0 : 1
         visible: opacity > 0
-        Behavior on opacity { NumberAnimation { duration: Theme.ms(160) } }
+        Behavior on opacity { SequentialAnimation { PauseAnimation { duration: page.open ? 0 : Theme.ms(80) } NumberAnimation { duration: Theme.ms(page.open ? 80 : 180) } } }
 
         T { id: title; role: "title"; text: Ui.t("add_title") }
         T { id: lead; anchors.top: title.bottom; anchors.topMargin: 6; width: Math.min(parent.width, 760); wrapMode: Text.Wrap; color: Theme.sub; text: Ui.t("add_lead") }
@@ -118,7 +118,7 @@ Item {
         anchors.fill: parent
         opacity: page.open ? 1 : 0
         visible: opacity > 0
-        Behavior on opacity { NumberAnimation { duration: Theme.ms(200) } }
+        Behavior on opacity { SequentialAnimation { PauseAnimation { duration: page.open ? Theme.ms(80) : 0 } NumberAnimation { duration: Theme.ms(page.open ? 200 : 80) } } }
 
         Item {
             id: left
@@ -168,11 +168,11 @@ Item {
                 property string when
                 readonly property bool on: page.phase === when
                 anchors.fill: parent
+                id: pane
                 opacity: on ? 1 : 0
                 visible: opacity > 0
                 enabled: on
-                transform: Translate { y: 0 }
-                Behavior on opacity { NumberAnimation { duration: Theme.ms(180) } }
+                Behavior on opacity { SequentialAnimation { PauseAnimation { duration: pane.on ? Theme.ms(70) : 0 } NumberAnimation { duration: Theme.ms(pane.on ? 180 : 70) } } }
             }
 
             // 確認

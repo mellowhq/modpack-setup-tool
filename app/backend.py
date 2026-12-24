@@ -827,6 +827,14 @@ class Backend(QObject):
         self.scan_covers(pack.id)
         self.packsChanged.emit()
         self.orderChanged.emit()
+        if pack.remote_mods:  # ダウンロードした MOD は、ここで初めて絵が分かる
+            names = [m["file"] for m in self._draft["mods"]]
+
+            def show_art(infos):
+                if self._pack is pack and not isinstance(infos, Exception):
+                    self._draft = {**self._draft, "mods": [self.slim(i) for i in infos], "tint": modinfo.blend_tint([i["tint"] for i in infos]) or []}
+                    self.draftChanged.emit()
+            self.run(lambda: modinfo.read_all([result.game_dir / "mods" / name for name in names]), show_art)
 
     @Property("QVariantMap", notify=resultChanged)
     def result(self):
@@ -1023,7 +1031,11 @@ class Backend(QObject):
             self.infoChanged.emit()
             self._update_found = value
             if value:
-                self._set_update("found", t("u_found", v=value[0].lstrip("v")))
+                text = t("u_found", v=value[0].lstrip("v"))
+                self._set_update("found", text)
+                if not manual and getattr(sys, "frozen", False) and self._phase not in ("reading", "working"):
+                    self.ask(text, t("s_version", v=VERSION), [("", t("later"), "plain"), ("yes", t("update_now"), "primary")],
+                             lambda key: (self.goTo.emit("settings"), self.startUpdate()) if key == "yes" else None)
             else:
                 self._set_update("none", t("u_latest") if manual else "")
         self.run(updater.check, done)

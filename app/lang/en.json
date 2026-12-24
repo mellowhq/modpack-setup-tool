@@ -195,6 +195,7 @@
  "u_downloading": "Downloading",
  "u_download_failed": "The update didn't go through. Try again.",
  "u_installing": "Installing. The app will close and reopen.",
+ "later": "Later",
  "u_dev": "Updates are off when running from source",
  "s_temp": "Temporary files",
  "s_temp_hint": "Downloaded Java and cached mod pictures. They come back when needed.",
