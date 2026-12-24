@@ -11,6 +11,7 @@ import platform
 from pathlib import Path
 
 import net
+from i18n import t
 from core import LOADERS, PackError, data_dir, extract_zip, no_window
 
 META = {"fabric": "https://meta.fabricmc.net/v2/versions/loader",
@@ -87,7 +88,7 @@ def find_java(min_major, launcher_dir=None):
 
 def download_jre(major, progress=None, cancel=None):
     if sys.platform != "win32":
-        raise PackError(f"Java {major} 以上が見つかりません。インストールしてからお試しください。")
+        raise PackError(t("e_java_missing", n=major))
     arch = "aarch64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
     url = f"https://api.adoptium.net/v3/binary/latest/{major}/ga/windows/{arch}/jre/hotspot/normal/eclipse"
     dest = data_dir() / "java" / str(major)
@@ -101,7 +102,7 @@ def download_jre(major, progress=None, cancel=None):
         shutil.rmtree(tmp, ignore_errors=True)
     found = [p for p in dest.glob("*/bin/java.exe")] + [p for p in dest.glob("bin/java.exe")]
     if not found:
-        raise PackError("Java の用意に失敗しました。")
+        raise PackError(t("e_java_failed"))
     return found[0]
 
 
@@ -109,8 +110,8 @@ def ensure_java(min_major, launcher_dir, progress, cancel):
     path = find_java(min_major, launcher_dir)
     if path:
         return path
-    progress(0.0, f"Java {min_major} をダウンロードしています")
-    return download_jre(min_major, lambda f: progress(f, f"Java {min_major} をダウンロードしています"), cancel)
+    progress(0.0, t("p_java", v=min_major))
+    return download_jre(min_major, lambda f: progress(f, t("p_java", v=min_major)), cancel)
 
 
 # ------------------------------------------------------------------ ローダー
@@ -142,16 +143,16 @@ def install_meta_loader(pack, launcher_dir, progress):
         if not version:
             listing = net.fetch_json(f"{base}/{pack.minecraft}")
             if not listing:
-                raise PackError(f"Minecraft {pack.minecraft} に対応した {label} が見つかりません。")
+                raise PackError(t("e_loader_none", mc=pack.minecraft, name=label))
             stable = [e for e in listing if e.get("loader", {}).get("stable", True)]
             version = (stable or listing)[0]["loader"]["version"]
-        progress(0.3, f"{label} の設定を取得しています")
+        progress(0.3, t("p_loader_get", name=label))
         raw = net.fetch_bytes(f"{base}/{pack.minecraft}/{version}/profile/json")
     except PackError:
         raise
     except Exception as error:
         if getattr(error, "code", None) == 404:
-            raise PackError(f"Minecraft {pack.minecraft} / {label} {version} の組み合わせが見つかりません。")
+            raise PackError(t("e_loader_none", mc=pack.minecraft, name=f"{label} {version}"))
         raise PackError(net.explain(error))
     import json
     data = json.loads(raw)
@@ -160,7 +161,7 @@ def install_meta_loader(pack, launcher_dir, progress):
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{version_id}.json").write_bytes(raw)
     (folder / f"{version_id}.jar").touch()  # 公式の導入ツールも置く空のファイル
-    progress(1.0, f"{label} を導入しました")
+    progress(1.0, t("p_loader_done", name=label))
     return version_id
 
 
@@ -168,7 +169,7 @@ def installer_url(pack):
     v, mc = pack.loader_version, pack.minecraft
     if pack.loader == "neoforge":
         if mc_tuple(mc) < (1, 20, 2):
-            raise PackError("この NeoForge（1.20.1 以前）にはまだ対応していません。")
+            raise PackError(t("e_neoforge_old"))
         return f"https://maven.neoforged.net/releases/net/neoforged/neoforge/{v}/neoforge-{v}-installer.jar"
     return f"https://maven.minecraftforge.net/net/minecraftforge/forge/{mc}-{v}/forge-{mc}-{v}-installer.jar"
 
@@ -200,14 +201,14 @@ def run_installer(java, jar, launcher_dir, cancel, log):
         if "not a recognized option" not in text and "is not a recognized" not in text and "Unrecognized" not in text:
             break
     tail = "\n".join(last.strip().splitlines()[-6:])
-    raise PackError("ローダーの導入ツールが失敗しました。\n" + tail)
+    raise PackError(t("e_loader_failed") + "\n" + tail)
 
 
 def install_installer_loader(pack, launcher_dir, progress, cancel, log):
     version_id = guess_id(pack)
     label = LOADERS[pack.loader]
     if installed(launcher_dir, version_id):
-        progress(1.0, f"{label} {pack.loader_version} は導入済みです")
+        progress(1.0, t("p_loader_done", name=f"{label} {pack.loader_version}"))
         return version_id
     need = java_needed(pack.minecraft)
     java = ensure_java(need, launcher_dir, lambda f, t: progress(f * 0.3, t), cancel)
@@ -221,29 +222,29 @@ def install_installer_loader(pack, launcher_dir, progress, cancel, log):
         except Exception:
             pass  # 照合用の値が取れなければ、そのまま使う
         try:
-            net.download(url, jar, sha1=sha1, progress=lambda f: progress(0.3 + f * 0.2, f"{label} の導入ツールをダウンロードしています"),
+            net.download(url, jar, sha1=sha1, progress=lambda f: progress(0.3 + f * 0.2, t("p_loader_get", name=label)),
                          cancel=cancel, timeout=120)
         except net.Cancelled:
             raise
         except Exception as error:
             if getattr(error, "code", None) == 404:
-                raise PackError(f"{label} {pack.loader_version} が見つかりません。pack.json の loaderVersion を確認してください。")
+                raise PackError(t("e_loader_none", mc=pack.minecraft, name=f"{label} {pack.loader_version}"))
             raise PackError(net.explain(error))
         before = version_ids(launcher_dir)
-        progress(0.5, f"{label} を導入しています（数分かかることがあります）")
+        progress(0.5, t("p_loader_install", name=label))
         run_installer(java, jar, launcher_dir, cancel, log)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if installed(launcher_dir, version_id):
-        progress(1.0, f"{label} を導入しました")
+        progress(1.0, t("p_loader_done", name=label))
         return version_id
     new = sorted(version_ids(launcher_dir) - before)
     keyword = pack.loader
     for name in new:
         if keyword in name.lower() and installed(launcher_dir, name):
-            progress(1.0, f"{label} を導入しました")
+            progress(1.0, t("p_loader_done", name=label))
             return name
-    raise PackError(f"{label} の導入は終わりましたが、ランチャーに追加された版が見つかりませんでした。")
+    raise PackError(t("e_loader_lost", name=label))
 
 
 NEOFORGE_METADATA = "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml"
@@ -278,11 +279,11 @@ def resolve_loader_version(pack, log=lambda text: None):
     except PackError:
         raise
     except Exception as error:
-        raise PackError(f"{LOADERS[pack.loader]} の最新版を調べられませんでした。{net.explain(error)}")
+        raise PackError(t("e_loader_lookup", name=LOADERS[pack.loader]) + "\n" + net.explain(error))
     if not choice:
-        raise PackError(f"Minecraft {pack.minecraft} 用の {LOADERS[pack.loader]} が見つかりませんでした。")
+        raise PackError(t("e_loader_none", mc=pack.minecraft, name=LOADERS[pack.loader]))
     pack.loader_version = choice
-    log(f"{LOADERS[pack.loader]} {choice} を使います")
+    log(f"loader: {pack.loader} {choice}")
 
 
 def install_loader(pack, launcher_dir, progress, cancel, log=lambda text: None):

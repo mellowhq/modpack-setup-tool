@@ -6,6 +6,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from i18n import t
+
 UA = "ModpackSetup"
 
 
@@ -47,9 +49,9 @@ def download(url, dest, sha1="", sha512="", progress=None, cancel=None, timeout=
                 if progress and total:
                     progress(min(1.0, done / total))
         if sha1 and h1.hexdigest() != sha1.lower():
-            raise ValueError(f"ダウンロードしたファイルの中身が一致しません（{dest.name}）")
+            raise ValueError(t("e_hash", name=dest.name))
         if sha512 and h512.hexdigest() != sha512.lower():
-            raise ValueError(f"ダウンロードしたファイルの中身が一致しません（{dest.name}）")
+            raise ValueError(t("e_hash", name=dest.name))
         os.replace(part, dest)
     except BaseException:
         try:
@@ -63,7 +65,7 @@ def download(url, dest, sha1="", sha512="", progress=None, cancel=None, timeout=
 def explain(error):
     """通信まわりの例外を、利用者向けの文にする"""
     if isinstance(error, urllib.error.HTTPError):
-        return f"ダウンロード先がエラーを返しました（{error.code}）。"
+        return t("e_http", code=error.code)
     if isinstance(error, (urllib.error.URLError, TimeoutError, OSError)):
-        return "ネットにつながりませんでした。接続を確認して、もう一度お試しください。"
+        return t("e_offline")
     return str(error)

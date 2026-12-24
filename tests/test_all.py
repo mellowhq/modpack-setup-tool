@@ -2,6 +2,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import stat
 import sys
 import threading
@@ -10,9 +11,12 @@ from pathlib import Path
 
 import pytest
 
+import app as app_main
 import core
+import i18n
 import install
 import loaders
+import modinfo
 import nbt
 import net
 import updater
@@ -477,9 +481,9 @@ def test_java_args_match_launcher_defaults():
 def test_japanese_only_first_time(tmp_path):
     opt = tmp_path / "options.txt"
     opt.write_text("fov:0.5\nlang:en_us\n", encoding="utf-8")
-    install.set_japanese(opt)
+    install.set_language(opt, "ja_jp")
     assert opt.read_text(encoding="utf-8").splitlines() == ["lang:ja_jp", "fov:0.5"]
-    install.set_japanese(tmp_path / "new.txt")
+    install.set_language(tmp_path / "new.txt", "ja_jp")
     assert (tmp_path / "new.txt").read_text(encoding="utf-8") == "lang:ja_jp\n"
 
 
@@ -551,7 +555,7 @@ def test_log_sources_pick_newest_crash(tmp_path):
     old, new = game / "crash-reports" / "a.txt", game / "crash-reports" / "b.txt"
     old.write_text("a", encoding="utf-8"); new.write_text("b", encoding="utf-8")
     os.utime(old, (1, 1))
-    src = {k: p for k, _, p, _ in core.log_sources(tmp_path / "mc", game)}
+    src = {k: p for k, p in core.log_sources(tmp_path / "mc", game)}
     assert src["crash"] == new and src["game"] == game / "logs" / "latest.log"
     assert src["launcher"] == tmp_path / "mc" / "launcher_log.txt"
 
@@ -563,3 +567,188 @@ def test_launcher_problems_are_focused():
            "[Info: x: MinecraftJavaLoggingContext.cpp(68)] Launcher/monitor (Process Monitor) Fatal Process crashed with exit code 1\n")
     lines = core.problems_only(log, launcher=True).splitlines()
     assert len(lines) == 2 and "Unrecognized" in lines[0] and "exit code 1" in lines[1]
+
+
+# ---------------------------------------------------------------- 言語
+
+APP = Path(core.__file__).parent
+
+
+def test_every_language_has_the_same_texts():
+    ja = i18n.load("ja")
+    for code in i18n.CODES:
+        table = i18n.load(code)
+        extra = {k for k in table if k not in ja and not k.endswith("_one")}
+        assert not extra and not set(ja) - set(table), code
+        for key, text in table.items():
+            holes = set(re.findall(r"\{(\w+)\}", text))
+            assert text.strip() and holes == set(re.findall(r"\{(\w+)\}", ja[key.removesuffix("_one")])), (code, key)
+
+
+def test_every_text_used_exists():
+    ja = i18n.load("ja")
+    used = set()
+    for path in list(APP.glob("*.py")) + list((APP / "ui").glob("*.qml")):
+        used |= set(re.findall(r"""(?:Ui\.t|\bt)\(["']([a-z][a-z0-9_]+)["'][,)]""", path.read_text(encoding="utf-8")))
+    assert len(used) > 200 and not {k for k in used if k not in ja}
+
+
+def test_language_matching_and_plural():
+    assert [i18n.match(x) for x in ("ja-JP", "en-GB", "ko", "zh-CN", "zh-Hant-TW", "zh-HK", "fr-FR", "")] == [
+        "ja", "en", "ko", "zh-Hans", "zh-Hant", "zh-Hant", "en", "en"]
+    i18n.set_language("en")
+    assert i18n.t("mod_count", n=1) == "1 mod" and i18n.t("mod_count", n=2) == "2 mods"
+    with pytest.raises(core.PackError, match="doesn't exist"):
+        core.load_pack("/nowhere/at/all")
+
+
+# ---------------------------------------------------------------- 設定・メモリ
+
+def test_settings_choices_and_reset(tmp_path):
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"theme": "neon", "parallel": 4, "scale": 125, "installed": [{"id": "a"}]}), encoding="utf-8")
+    s = core.Settings(path)
+    assert s["theme"] == "system" and s["scale"] == 125 and s["language"] == "auto"
+    s.reset()
+    assert s["scale"] == 100 and core.Settings(path)["installed"] == [{"id": "a"}]
+
+
+def test_set_memory_keeps_other_arguments(tmp_path):
+    launcher = make_launcher(tmp_path / "mc")
+    core.set_profile(launcher, "k", {"name": "x", "javaArgs": "-Xmx4096M -Dmine=1"})
+    core.set_memory(launcher, "k", 8192)
+    profile = core.get_profile(launcher, "k")
+    assert profile["javaArgs"] == "-Xmx8192M -Dmine=1" and core.memory_of(profile) == 8192
+    core.set_profile(launcher, "k2", {"name": "y"})
+    core.set_memory(launcher, "k2", 2048)
+    assert core.memory_of(core.get_profile(launcher, "k2")) == 2048
+    assert core.memory_of({"javaArgs": "-Xmx6G"}) == 6144 and core.memory_of(None) == 0
+
+
+def test_memory_default_prefers_setting(monkeypatch):
+    monkeypatch.setattr(install, "total_ram_mb", lambda: 32768)
+    pack = core.Pack(name="x", id="x", minecraft="1.21.1", loader="fabric", loader_version="", root=Path("."), memory_mb=6144)
+    assert install.default_memory(pack) == 6144 and install.default_memory(pack, 10240) == 10240
+
+
+# ---------------------------------------------------------------- 共有を探す
+
+def test_find_shares(tmp_path):
+    with zipfile.ZipFile(tmp_path / "good.zip", "w") as z:
+        z.writestr("minecraft/mods/a.jar", "x")
+    with zipfile.ZipFile(tmp_path / "photos.zip", "w") as z:
+        z.writestr("img/1.png", "x")
+    (tmp_path / "broken.zip").write_bytes(b"no")
+    (tmp_path / "new.mrpack").write_bytes(b"x")
+    old = tmp_path / "old.zip"
+    with zipfile.ZipFile(old, "w") as z:
+        z.writestr("pack.json", "{}")
+    os.utime(old, (1, 1))
+    assert {p.name for p in core.find_shares(tmp_path)} == {"good.zip", "new.mrpack"}
+    assert core.find_shares(tmp_path / "missing") == []
+
+
+# ---------------------------------------------------------------- MOD の入れ替えと並列ダウンロード
+
+def test_keep_old_mods(tmp_path):
+    game = tmp_path / "game"
+    first = core.load_pack(make_pack(tmp_path / "p1", jars=("a.jar", "b.jar")))
+    install.sync_mods(first, game, lambda f, t: None, Never(), keep_old=True)
+    (game / "mods" / "mine.jar").write_bytes(b"mine")
+    root = make_pack(tmp_path / "p2", jars=("a.jar",))
+    (root / "mods" / "a.jar").write_bytes(b"new a")
+    seen = []
+    stats = install.sync_mods(core.load_pack(root), game, lambda f, t: None, Never(), seen.append, keep_old=True)
+    assert stats["removed"] == 1 and stats["extra"] == 1 and seen == ["a.jar"]
+    kept = sorted(p.name for p in (game / "mods-old").rglob("*.jar"))
+    assert kept == ["a.jar", "b.jar"] and (game / "mods" / "a.jar").read_bytes() == b"new a"
+
+
+def serve(folder):
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *a, **k):
+            super().__init__(*a, directory=str(folder), **k)
+
+        def log_message(self, *a):
+            pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def test_parallel_downloads_and_first_error(tmp_path):
+    web = tmp_path / "web"
+    web.mkdir()
+    for i in range(12):
+        (web / f"m{i}.jar").write_bytes(bytes([i]) * 5000)
+    server = serve(web)
+    try:
+        base = f"http://127.0.0.1:{server.server_port}/"
+        mods = [core.RemoteMod(f"m{i}.jar", base + f"m{i}.jar", hashlib.sha1(bytes([i]) * 5000).hexdigest()) for i in range(12)]
+        pack = core.Pack(name="x", id="x", minecraft="1.21.1", loader="fabric", loader_version="", root=tmp_path, remote_mods=mods)
+        seen, steps = [], []
+        stats = install.sync_mods(pack, tmp_path / "g", lambda f, t: steps.append(f), Never(), seen.append, parallel=4)
+        assert stats["downloaded"] == 12 and sorted(seen) == sorted(m.file for m in mods) and max(steps) == 1.0
+        assert len(install.read_manifest(tmp_path / "g")) == 12
+        mods[5].url = base + "missing.jar"
+        with pytest.raises(core.PackError, match="m5.jar"):
+            install.sync_mods(pack, tmp_path / "g2", lambda f, t: None, Never(), parallel=4)
+    finally:
+        server.shutdown()
+
+
+# ---------------------------------------------------------------- MOD の情報
+
+def png(color="#cc3322", size=16):
+    from PySide6.QtCore import QBuffer, QIODevice
+    from PySide6.QtGui import QColor, QImage
+    img = QImage(size, size, QImage.Format.Format_ARGB32)
+    img.fill(QColor(color))
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(buf, "PNG")
+    return bytes(buf.data())
+
+
+def test_modinfo_neoforge_logo_and_cache(tmp_path):
+    path = tmp_path / "cool-1.2.jar"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("META-INF/neoforge.mods.toml", 'modLoader="javafml"\n[[mods]]\nmodId="cool"\ndisplayName="Cool Mod"\nversion="1.2"\nlogoFile="logo.png"\ndescription=\'\'\'\nA  mod\n\'\'\'\n')
+        z.writestr("logo.png", png())
+    info = modinfo.read(path)
+    assert (info["name"], info["version"], info["text"], info["letter"]) == ("Cool Mod", "1.2", "A mod", "C")
+    assert info["icon"] and info["tint"][1] > 0.5 and modinfo.icon_url(info).startswith("file:")
+    modinfo.save_cache()
+    modinfo.forget_cache()
+    assert modinfo.read(path) == info
+
+
+def test_modinfo_fabric_item_art_and_odd_jars(tmp_path):
+    fabric = tmp_path / "fab.jar"
+    with zipfile.ZipFile(fabric, "w") as z:
+        z.writestr("fabric.mod.json", json.dumps({"id": "fab", "name": "Fab", "version": "${version}", "icon": {"16": "a.png", "64": "b.png"}}))
+        z.writestr("b.png", png("#2244cc", 64))
+    assert modinfo.read(fabric)["icon"] and modinfo.read(fabric)["version"] == ""
+    items = tmp_path / "chests-1.0.jar"
+    with zipfile.ZipFile(items, "w") as z:
+        z.writestr("META-INF/mods.toml", '[[mods]]\nmodId="chests"\ndisplayName="Chests"\n')
+        z.writestr("assets/chests/textures/item/chest_key.png", png("#ccaa22"))
+        z.writestr("assets/chests/textures/item/empty_slot.png", png("#000000"))
+    assert modinfo.read(items)["icon"]
+    broken = tmp_path / "Some_Mod-neoforge-3.4.5.jar"
+    broken.write_bytes(b"not a zip")
+    info = modinfo.read(broken)
+    assert (info["name"], info["version"], info["icon"]) == ("Some Mod", "3.4.5", "")
+    assert modinfo.blend_tint([None, None]) is None
+
+
+# ---------------------------------------------------------------- 画面
+
+def test_all_screens_load_without_warnings(tmp_path, monkeypatch):
+    """5つの言語・2つのテーマで全画面を開き、QML の警告が1つも出ないこと"""
+    import subprocess
+    env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software", "MODPACKSETUP_HOME": str(tmp_path / "ui")}
+    report = tmp_path / "report.txt"
+    done = subprocess.run([sys.executable, str(APP / "app.py"), "--selftest", str(report)], env=env, timeout=120)
+    assert report.read_text(encoding="utf-8") == "ok" and done.returncode == 0
+    assert app_main.FONTS and len(list(tmp_path.glob("report-*.png"))) == 12

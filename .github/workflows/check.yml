@@ -1,0 +1,36 @@
+name: check
+# main 以外に置いたとき、Windows で組み立てて全画面を開けるか確かめる（公開はしない）
+on:
+  push:
+    branches-ignore: [main]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Test
+        run: |
+          python -m pip install PySide6-Essentials==6.12.1 pytest
+          python -m pytest -q tests
+      - name: Build app and open every screen
+        run: |
+          python -m pip install pyinstaller
+          python tools/build.py
+      - name: Installer
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/Qp" "/DAppVersion=0.0.1" installer\setup.iss
+          Get-Item out\ModpackSetup-Setup.exe | ForEach-Object { "installer: {0:N1} MB" -f ($_.Length / 1MB) }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screens
+          path: out/check

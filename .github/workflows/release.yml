@@ -27,10 +27,12 @@ jobs:
       - name: Write version
         shell: pwsh
         run: Set-Content app/version.py -Encoding utf8 -Value "VERSION = `"$env:VERSION`"", "REPO = `"$env:GITHUB_REPOSITORY`""
-      - name: Build app
+      - name: Build app and open every screen
+        env:
+          PYTHONUTF8: "1"
         run: |
           python -m pip install pyinstaller
-          python -m PyInstaller --noconfirm --windowed --name ModpackSetup --icon app/icon.ico --paths app --add-data "app/icon.ico;." app/app.py
+          python tools/build.py
       - name: Build installer
         shell: pwsh
         run: |

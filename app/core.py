@@ -6,11 +6,14 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import uuid
 import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+
+from i18n import t
 
 APP_NAME = "ModpackSetup"
 LOADERS = {"fabric": "Fabric", "quilt": "Quilt", "neoforge": "NeoForge", "forge": "Forge"}
@@ -21,7 +24,7 @@ LIMIT_BYTES = 4 * 1024 ** 3
 
 
 class PackError(Exception):
-    """利用者に見せてよい日本語のエラー"""
+    """利用者にそのまま見せてよいエラー"""
 
 
 def no_window():
@@ -69,7 +72,26 @@ def sha1_of(path):
 
 # ---------------------------------------------------------------- 設定
 
-DEFAULTS = {"theme": "light", "launcher_dir": "", "instances_dir": "", "check_update": True, "installed": []}
+DEFAULTS = {
+    "installed": [],
+    # 一般
+    "language": "auto", "after_play": "keep", "play_guide": True, "notify": True,
+    # 表示
+    "theme": "system", "accent": "mono", "motion": "full", "scale": 100, "renderer": "auto",
+    "library_view": "grid", "library_sort": "recent", "window": [],
+    # 導入
+    "launcher_dir": "", "instances_dir": "", "memory_mb": 0, "game_language": "app", "add_server": True,
+    "scan_downloads": True, "keep_old": True, "parallel": 4,
+    # 更新
+    "check_update": True, "last_check": "",
+}
+CHOICES = {
+    "language": ("auto", "ja", "en", "ko", "zh-Hans", "zh-Hant"), "after_play": ("keep", "minimize", "close"),
+    "theme": ("system", "light", "dark"), "accent": ("mono", "green", "blue", "red", "orange", "purple"),
+    "motion": ("full", "less", "off"), "scale": (90, 100, 110, 125, 150), "renderer": ("auto", "software"),
+    "library_view": ("grid", "list"), "library_sort": ("recent", "name", "installed"), "parallel": (1, 2, 4, 8),
+}
+KEEP_ON_RESET = ("installed", "window", "last_check")
 
 
 class Settings:
@@ -79,6 +101,15 @@ class Settings:
         loaded = read_json(self.path, {})
         if isinstance(loaded, dict):
             self.data.update(loaded)
+        for key, allowed in CHOICES.items():  # 知らない値が書かれていたら初期値に戻す
+            if self.data[key] not in allowed:
+                self.data[key] = DEFAULTS[key]
+
+    def reset(self):
+        """導入済みの一覧などは残して、設定だけを初期値に戻す"""
+        kept = {key: self.data[key] for key in KEEP_ON_RESET}
+        self.data = {**json.loads(json.dumps(DEFAULTS)), **kept}
+        self.save()
 
     def __getitem__(self, key):
         return self.data[key]
@@ -138,7 +169,7 @@ class Pack:
 
     @property
     def loader_label(self):
-        return f"{LOADERS[self.loader]} {self.loader_version}" if self.loader_version else f"{LOADERS[self.loader]}（最新の安定版）"
+        return f"{LOADERS[self.loader]} {self.loader_version}" if self.loader_version else t("loader_latest", name=LOADERS[self.loader])
 
     @property
     def folder_name(self):
@@ -190,17 +221,17 @@ def extract_zip(zip_path, dest):
             if not parts:
                 continue
             if name.startswith("/") or ".." in parts or re.match(r"^[A-Za-z]:", parts[0]):
-                raise PackError("zip の中に、安全でないパスが入っています。")
+                raise PackError(t("e_zip_unsafe"))
             target = (dest.joinpath(*parts)).resolve()
             if dest not in target.parents and target != dest:
-                raise PackError("zip の中に、安全でないパスが入っています。")
+                raise PackError(t("e_zip_unsafe"))
             if info.is_dir():
                 target.mkdir(parents=True, exist_ok=True)
                 continue
             files += 1
             total += info.file_size
             if files > LIMIT_FILES or total > LIMIT_BYTES:
-                raise PackError("zip が大きすぎるか、ファイルが多すぎます。")
+                raise PackError(t("e_zip_huge"))
             target.parent.mkdir(parents=True, exist_ok=True)
             with archive.open(info) as src, open(target, "wb") as out:
                 shutil.copyfileobj(src, out)
@@ -248,10 +279,6 @@ def pack_kind(folder):
     return None
 
 
-CURSEFORGE_MESSAGE = ("これは CurseForge 形式の書き出しで、MOD の本体が入っていません。"
-                      "Prism Launcher で、インスタンスを右クリック →「Export（エクスポート）」→「Prism Launcher (zip)」で書き出したものを使ってください。")
-
-
 def find_pack_root(folder, depth=4):
     """共有の入っているフォルダを、浅いところから順に探す"""
     level = [Path(folder)]
@@ -268,9 +295,9 @@ def find_pack_root(folder, depth=4):
             return found[0]
         if len(found) > 1:
             names = "、".join(f.name for f in found[:3])
-            raise PackError(f"共有が複数入っています（{names}）。1つだけ選んでください。")
+            raise PackError(t("e_many_packs", names=names))
         if seen_curseforge:
-            raise PackError(CURSEFORGE_MESSAGE)
+            raise PackError(t("e_curseforge"))
         nxt = []
         for d in level:
             try:
@@ -289,9 +316,8 @@ def find_pack_root(folder, depth=4):
     if game is not None:
         return game
     if seen_mods or Path(folder).name.lower() == "mods":
-        raise PackError("mods フォルダはありますが、pack.json がありません。"
-                        "Prism Launcher を使っているなら、「Export（エクスポート）」→「Prism Launcher (zip)」で作った zip をそのまま使えます。")
-    raise PackError("共有の中身が見つかりません。受け取った共有フォルダ（または zip）をそのまま選んでいるか確認してください。")
+        raise PackError(t("e_mods_only"))
+    raise PackError(t("e_no_pack"))
 
 
 def game_dir_of(folder):
@@ -376,13 +402,12 @@ def parse_game_dir(root, name_hint=""):
     game = game_dir_of(root)
     minecraft, loader = guess_versions(game)
     if not minecraft or not loader:
-        raise PackError("MOD はありますが、どの Minecraft・ローダー用か読み取れませんでした。"
-                        "Prism Launcher で書き出すときは、一番上の項目（インスタンス全体）にチェックを入れてください。")
+        raise PackError(t("e_cannot_guess"))
     minecraft = _check_minecraft(minecraft)
     name = (name_hint or (root.name if root.name.lower() not in ("mods", "minecraft", ".minecraft") else "") or "Modpack").strip()[:80]
     icon = game / "icon.png" if (game / "icon.png").is_file() else None
     return Pack(name=name, id=slug(name), minecraft=minecraft, loader=loader, loader_version="", root=Path(root),
-                notes="バージョン情報が入っていなかったので、MOD の情報から読み取りました。ローダーは最新の安定版を入れます。",
+                notes=t("guessed_note"),
                 server_name=name, icon=icon, local_mods=_jars(game / "mods"), content_dirs=[game], source_kind="gamedir")
 
 
@@ -397,14 +422,14 @@ def _jars(folder):
 def _clean_version(value, label):
     value = str(value or "").strip()
     if value and not re.fullmatch(r"[\w.+\-]+", value):
-        raise PackError(f"{label}のバージョンに使えない文字が入っています。")
+        raise PackError(t("e_bad_version", name=label))
     return value
 
 
 def _check_minecraft(value):
     value = str(value or "").strip()
     if not re.fullmatch(r"\d+\.\d+(\.\d+)?", value):
-        raise PackError(f"Minecraft のバージョン「{value or '(空)'}」が読み取れませんでした。")
+        raise PackError(t("e_bad_minecraft", value=value or "—"))
     return value
 
 
@@ -430,7 +455,7 @@ def parse_prism(root):
     try:
         components = json.loads((root / "mmc-pack.json").read_text(encoding="utf-8-sig")).get("components") or []
     except (OSError, ValueError, AttributeError):
-        raise PackError("mmc-pack.json を読めませんでした。書き出し直してみてください。")
+        raise PackError(t("e_unreadable", name="mmc-pack.json"))
     minecraft, loader, loader_version = "", "", ""
     for comp in components:
         if not isinstance(comp, dict):
@@ -443,18 +468,18 @@ def parse_prism(root):
             loader, loader_version = PRISM_LOADERS[uid], version
     minecraft = _check_minecraft(minecraft)
     if not loader:
-        raise PackError("このインスタンスには、MOD ローダー（NeoForge・Fabric など）が入っていません。")
+        raise PackError(t("e_no_loader"))
     loader_version = _clean_version(loader_version, LOADERS[loader])
     if loader in ("neoforge", "forge") and not loader_version:
-        raise PackError(f"{LOADERS[loader]} のバージョンが読み取れませんでした。")
+        raise PackError(t("e_no_loader_version", name=LOADERS[loader]))
     cfg = _read_cfg(root / "instance.cfg")
     name = (cfg.get("name") or root.name).strip()[:80] or "Modpack"
     game = next((root / d for d in ("minecraft", ".minecraft") if (root / d).is_dir()), None)
     if game is None:
-        raise PackError("書き出しの中に minecraft フォルダがありません。書き出すときに mods フォルダにチェックを入れてください。")
+        raise PackError(t("e_prism_no_mods"))
     local = _jars(game / "mods")
     if not local:
-        raise PackError("書き出しの中に MOD が入っていません。書き出すときに mods フォルダにチェックを入れてください。")
+        raise PackError(t("e_prism_no_mods"))
     memory = 0
     try:
         value = int(cfg.get("MaxMemAlloc") or 0)
@@ -476,9 +501,9 @@ def parse_mrpack(root):
     try:
         raw = json.loads((root / "modrinth.index.json").read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
-        raise PackError("modrinth.index.json を読めませんでした。")
+        raise PackError(t("e_unreadable", name="modrinth.index.json"))
     if not isinstance(raw, dict) or raw.get("game", "minecraft") != "minecraft":
-        raise PackError("Minecraft 用の .mrpack ではありません。")
+        raise PackError(t("e_not_minecraft"))
     deps = raw.get("dependencies") or {}
     minecraft = _check_minecraft(deps.get("minecraft"))
     loader = loader_version = ""
@@ -486,7 +511,7 @@ def parse_mrpack(root):
         if key in MRPACK_LOADERS:
             loader, loader_version = MRPACK_LOADERS[key], _clean_version(value, key)
     if not loader:
-        raise PackError("この .mrpack には、MOD ローダー（NeoForge・Fabric など）が書かれていません。")
+        raise PackError(t("e_no_loader"))
     dirs = [d for d in (root / "overrides", root / "client-overrides") if d.is_dir()]
     local = []
     for d in dirs:
@@ -505,10 +530,10 @@ def parse_mrpack(root):
         urls = [u for u in entry.get("downloads") or [] if str(u).lower().startswith("https://")]
         hashes = entry.get("hashes") or {}
         if not urls:
-            raise PackError(f"{parts[1]} のダウンロード先が書かれていません。")
+            raise PackError(t("e_no_url", name=parts[1]))
         remote.append(RemoteMod(parts[1], urls[0], str(hashes.get("sha1") or "").lower(), str(hashes.get("sha512") or "").lower()))
     if not local and not remote:
-        raise PackError("MOD が1つも入っていません。")
+        raise PackError(t("e_no_mods"))
     name = str(raw.get("name") or root.name).strip()[:80] or "Modpack"
     return Pack(name=name, id=slug(name), minecraft=minecraft, loader=loader, loader_version=loader_version, root=root,
                 pack_version=str(raw.get("versionId") or "")[:20], notes=str(raw.get("summary") or "")[:400],
@@ -517,7 +542,7 @@ def parse_mrpack(root):
 
 def _text(value, label, limit=80):
     if not isinstance(value, str) or not value.strip():
-        raise PackError(f"pack.json の「{label}」が空です。")
+        raise PackError(t("e_json_empty", name=label))
     return value.strip()[:limit]
 
 
@@ -526,7 +551,7 @@ def load_pack(source, temp_root=None):
     source = Path(source)
     temp = None
     if not source.exists():
-        raise PackError("選んだ場所が見つかりません。")
+        raise PackError(t("e_missing_path"))
     hint = source.stem if source.is_file() else source.name
     if source.is_file() and source.suffix.lower() in (".zip", ".mrpack"):
         temp = Path(temp_root or data_dir() / "tmp") / uuid.uuid4().hex[:8]
@@ -535,7 +560,7 @@ def load_pack(source, temp_root=None):
             extract_zip(source, temp)
         except zipfile.BadZipFile:
             shutil.rmtree(temp, ignore_errors=True)
-            raise PackError("zip を開けませんでした。ファイルが壊れていないか確認してください。")
+            raise PackError(t("e_zip_broken"))
         except Exception:
             shutil.rmtree(temp, ignore_errors=True)
             raise
@@ -543,7 +568,7 @@ def load_pack(source, temp_root=None):
     elif source.is_file():
         folder = source.parent
         if source.name.lower() not in PACK_NAMES + MARKERS:
-            raise PackError("フォルダ、zip、または pack.json を選んでください。")
+            raise PackError(t("e_wrong_file"))
     else:
         folder = source
     try:
@@ -570,26 +595,26 @@ def parse_pack(root):
     try:
         raw = json.loads((pack_file_in(root) or root / PACK_FILE).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
-        raise PackError("pack.json を読めませんでした（書き方が壊れているかもしれません）。")
+        raise PackError(t("e_unreadable", name="pack.json"))
     if not isinstance(raw, dict):
-        raise PackError("pack.json の書き方が正しくありません。")
+        raise PackError(t("e_unreadable", name="pack.json"))
     name = _text(raw.get("name"), "name")
     minecraft = _text(raw.get("minecraft"), "minecraft", 20)
     if not re.fullmatch(r"\d+\.\d+(\.\d+)?", minecraft):
-        raise PackError(f"pack.json の minecraft「{minecraft}」は、1.21.1 のような形で書いてください。")
+        raise PackError(t("e_json_field", name="minecraft", value=minecraft, example="1.21.1"))
     loader = _text(raw.get("loader"), "loader", 20).lower()
     if loader not in LOADERS:
-        raise PackError("pack.json の loader は fabric / quilt / neoforge / forge のどれかにしてください。")
+        raise PackError(t("e_json_field", name="loader", value=loader, example="fabric / quilt / neoforge / forge"))
     loader_version = str(raw.get("loaderVersion") or "").strip()
     if loader in ("neoforge", "forge") and not loader_version:
-        raise PackError(f"{LOADERS[loader]} は loaderVersion（例 21.1.268）が必要です。")
+        raise PackError(t("e_json_field", name="loaderVersion", value="", example="21.1.268"))
     if loader_version and not re.fullmatch(r"[\w.+\-]+", loader_version):
-        raise PackError("pack.json の loaderVersion に使えない文字が入っています。")
+        raise PackError(t("e_bad_version", name="loaderVersion"))
     pack_id = slug(str(raw.get("id") or name))
     server = raw.get("server") if isinstance(raw.get("server"), dict) else {}
     address = str(server.get("address") or "").strip()
     if address and not re.fullmatch(r"[A-Za-z0-9.\-_\[\]:]+", address):
-        raise PackError("pack.json の server.address に使えない文字が入っています。")
+        raise PackError(t("e_json_field", name="server.address", value="", example="mc.example.com:25565"))
     memory = raw.get("memoryMb") or 0
     memory = int(memory) if isinstance(memory, (int, float)) and 1024 <= memory <= 65536 else 0
 
@@ -602,17 +627,17 @@ def parse_pack(root):
     remote = []
     for entry in raw.get("mods") or []:
         if not isinstance(entry, dict):
-            raise PackError("pack.json の mods の書き方が正しくありません。")
+            raise PackError(t("e_unreadable", name="pack.json (mods)"))
         file, url = str(entry.get("file") or ""), str(entry.get("url") or "")
         if not safe_name(file) or not file.lower().endswith(".jar"):
-            raise PackError(f"pack.json の mods に、使えないファイル名があります: {file or '(空)'}")
+            raise PackError(t("e_json_field", name="mods.file", value=file, example="example-1.0.jar"))
         if not url.lower().startswith("https://"):
-            raise PackError(f"pack.json の mods「{file}」の url は https:// から始めてください。")
+            raise PackError(t("e_json_field", name=f"mods.url ({file})", value="", example="https://…"))
         if file.lower() in local_names:
             continue  # フォルダの中に実物があれば、そちらを使う
         remote.append(RemoteMod(file, url, str(entry.get("sha1") or "").lower(), str(entry.get("sha512") or "").lower()))
     if not local and not remote:
-        raise PackError("MOD が1つも入っていません（mods フォルダに .jar を入れるか、pack.json の mods に書いてください）。")
+        raise PackError(t("e_no_mods"))
 
     icon = root / "icon.png"
     return Pack(name=name, id=pack_id, minecraft=minecraft, loader=loader, loader_version=loader_version, root=root,
@@ -690,11 +715,11 @@ def _load_profiles(launcher_dir):
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
-        raise PackError("ランチャーの設定ファイル（launcher_profiles.json）が見つかりません。Minecraft Launcher を一度起動してから、もう一度お試しください。")
+        raise PackError(t("e_profiles_missing"))
     except ValueError:
-        raise PackError("ランチャーの設定ファイル（launcher_profiles.json）が壊れています。ランチャーを一度起動し直してください。")
+        raise PackError(t("e_profiles_broken"))
     if not isinstance(data, dict):
-        raise PackError("ランチャーの設定ファイルの形式が想定と違います。")
+        raise PackError(t("e_profiles_broken"))
     return data
 
 
@@ -705,6 +730,17 @@ def backup_profiles(launcher_dir):
         shutil.copy2(src, dst)
 
 
+_profile_lock = threading.RLock()  # 導入の途中に「遊ぶ」を押しても、片方の変更が消えないように
+
+
+def locked(function):
+    def run(*args, **kwargs):
+        with _profile_lock:
+            return function(*args, **kwargs)
+    return run
+
+
+@locked
 def set_profile(launcher_dir, key, profile):
     data = _load_profiles(launcher_dir)
     profiles = data.setdefault("profiles", {})
@@ -715,6 +751,7 @@ def set_profile(launcher_dir, key, profile):
     write_json(_profiles_path(launcher_dir), data)
 
 
+@locked
 def remove_profile(launcher_dir, key):
     data = _load_profiles(launcher_dir)
     if data.get("profiles", {}).pop(key, None) is not None:
@@ -731,12 +768,13 @@ def get_profile(launcher_dir, key):
     return profile if isinstance(profile, dict) else None
 
 
+@locked
 def touch_profile(launcher_dir, key):
     """最後に使った日時を今にする（ランチャーの一覧で一番上に来る）"""
     data = _load_profiles(launcher_dir)
     profile = data.get("profiles", {}).get(key)
     if not isinstance(profile, dict):
-        raise PackError("ランチャーにこの起動構成が見つかりません。もう一度導入してください。")
+        raise PackError(t("e_profile_gone"))
     profile["lastUsed"] = now_iso()
     write_json(_profiles_path(launcher_dir), data)
 
@@ -756,9 +794,75 @@ def java_args(memory_mb):
     return JAVA_ARGS.format(mb=memory_mb)
 
 
+def memory_of(profile):
+    """起動構成に書かれている最大メモリ（MB）。書かれていなければ 0"""
+    m = re.search(r"-Xmx(\d+)([mMgG])", str((profile or {}).get("javaArgs") or ""))
+    return int(m.group(1)) * (1024 if m.group(2) in "gG" else 1) if m else 0
+
+
+@locked
+def set_memory(launcher_dir, key, memory_mb):
+    """最大メモリだけを書きかえる（利用者が足したほかの引数は残す）"""
+    data = _load_profiles(launcher_dir)
+    profile = data.get("profiles", {}).get(key)
+    if not isinstance(profile, dict):
+        raise PackError(t("e_profile_gone"))
+    args, count = re.subn(r"-Xmx\d+[mMgG]?", f"-Xmx{int(memory_mb)}M", str(profile.get("javaArgs") or ""), count=1)
+    profile["javaArgs"] = args if count else java_args(memory_mb)
+    write_json(_profiles_path(launcher_dir), data)
+
+
+# ---------------------------------------------------------------- 受け取った共有を探す
+
+def looks_like_share(path):
+    """zip の目次だけを見て、共有らしいかを調べる（中身は展開しない）"""
+    path = Path(path)
+    if path.suffix.lower() == ".mrpack":
+        return True
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = [n.replace("\\", "/").lower() for n in archive.namelist()[:20000]]
+    except (OSError, zipfile.BadZipFile, ValueError):
+        return False
+    for name in names:
+        base = name.rsplit("/", 1)[-1]
+        if name.count("/") <= 3 and (base in PACK_NAMES or base in MARKERS):
+            return True
+    return any(re.search(r"(^|/)mods/[^/]+\.jar$", n) for n in names)
+
+
+def downloads_dir():
+    if sys.platform == "win32":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as key:
+                value, _ = winreg.QueryValueEx(key, "{374DE290-123F-4565-9164-39C4925E467B}")
+                return Path(os.path.expandvars(value))
+        except OSError:
+            pass
+    return Path.home() / "Downloads"
+
+
+def find_shares(folder, limit=3, days=60):
+    """フォルダの直下から、最近の共有を新しい順に返す"""
+    import time
+    try:
+        files = [p for p in Path(folder).iterdir() if p.suffix.lower() in (".zip", ".mrpack") and p.is_file()]
+        files = sorted(((p.stat().st_mtime, p) for p in files), reverse=True, key=lambda x: x[0])
+    except OSError:
+        return []
+    found = []
+    for mtime, path in files[:40]:
+        if time.time() - mtime > days * 86400 or len(found) >= limit:
+            break
+        if looks_like_share(path):
+            found.append(path)
+    return found
+
+
 # ---------------------------------------------------------------- ログ
 
-LOG_LIMIT = 768 * 1024
+LOG_LIMIT = 512 * 1024
 PROBLEM = re.compile(r"\b(ERROR|FATAL|SEVERE|WARN(ING)?)\b|Exception|Caused by:|Unrecognized|Could not|Error:|\tat |---- Minecraft Crash Report", re.I)
 
 
@@ -782,7 +886,7 @@ def read_tail(path, limit=LOG_LIMIT):
     else:
         text = data.decode("utf-8", "replace")
     if size > limit:
-        text = "（長いので最後の部分だけ表示しています）\n" + text.split("\n", 1)[-1]
+        text = t("log_truncated") + "\n" + text.split("\n", 1)[-1]
     return text.replace("\r\n", "\n")
 
 
@@ -814,17 +918,22 @@ def newest(folder, pattern):
 
 
 def log_sources(launcher_dir, game_dir):
-    """ログの種類ごとの場所。(名前, パス or None, 説明)"""
+    """ログの種類ごとの場所。(種類, パス or None)"""
     game = Path(game_dir) if game_dir else None
     crash = None
     if game:
         crashes = [p for p in (newest(game / "crash-reports", "*.txt"), newest(game, "hs_err_pid*.log")) if p]
         crash = max(crashes, key=lambda p: p.stat().st_mtime, default=None)
     return [
-        ("game", "ゲーム", game / "logs" / "latest.log" if game else None, "最後に起動したときのマイクラのログです。"),
-        ("crash", "クラッシュ", crash, "落ちたときに作られる記録のうち、いちばん新しいものです。"),
-        ("launcher", "ランチャー", Path(launcher_dir) / "launcher_log.txt" if launcher_dir else None,
-         "Minecraft Launcher のログです。起動直後に止まったときは、ここに原因が出ます。"),
-        ("app", "このアプリ", data_dir() / "logs" / "install.log", "導入したときの記録です。"),
+        ("game", game / "logs" / "latest.log" if game else None),
+        ("crash", crash),
+        ("launcher", Path(launcher_dir) / "launcher_log.txt" if launcher_dir else None),
+        ("app", data_dir() / "logs" / "install.log"),
     ]
 
+
+def log_level(line):
+    """1行の重さ。2=エラー、1=警告、0=ふつう"""
+    if re.search(r"\b(ERROR|FATAL|SEVERE)\b|Exception|Caused by:|Unrecognized|Could not|^\s+at |^\s*Error:", line):
+        return 2
+    return 1 if re.search(r"\bWARN(ING)?\b", line) else 0
