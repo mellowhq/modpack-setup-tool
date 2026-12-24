@@ -84,8 +84,8 @@ def folder_size(path):
 
 def size_text(size):
     if size >= 1024 ** 3:
-        return f"{size / 1024 ** 3:.1f} GB"
-    return f"{max(1, round(size / 1024 ** 2))} MB" if size else "0 MB"
+        return f"{size / 1024 ** 3:.1f}\u00a0GB"
+    return f"{max(1, round(size / 1024 ** 2))}\u00a0MB" if size else "0\u00a0MB"
 
 
 class LogModel(QAbstractListModel):
